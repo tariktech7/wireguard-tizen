@@ -24,6 +24,7 @@
     relayBytes: null,
     relayRate: null,
     routeHelpOpen: false,
+    lastSelectedId: "",
     resetAckBusy: false,
     resetNeedsManual: false,
     ipCheckId: 0,
@@ -254,7 +255,7 @@
     el.socksProxyAddr.textContent = state.socksProxy;
     el.btnProxy.textContent = state.ownedProxyAddr ? "Proxy zurücksetzen" : "B2B-Proxy setzen";
     // Existing signed UI updates run inside the installed widget's original HTML.
-    el.btnNetflix.textContent = "Netflix & andere TV-Apps: Verbindungsweg";
+    el.btnNetflix.textContent = "VPN verbinden & Netflix öffnen";
     el.btnCheckIp.textContent = "Tunnel-IP prüfen";
     var stats = state.relayBytes === null ? "keine Messung" : formatBytes(state.relayBytes) + " · " + rateText(state.relayRate);
     el.proxyInfo.textContent = (state.routeHelpOpen
@@ -351,7 +352,7 @@
     reportProxyResult(result);
   }
 
-  function applySystemProxy() {
+  function applySystemProxy(knownBefore) {
     var api = window.webapis && window.webapis.network;
     var addr = state.httpProxy;
     var match = /^127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(addr);
@@ -359,7 +360,7 @@
       proxyNotice("Zuerst den lokalen App-Tunnel verbinden.", "tunnel-unavailable");
       return;
     }
-    var before = readProxyState(api, addr);
+    var before = typeof knownBefore === "string" ? knownBefore : readProxyState(api, addr);
     if (before !== "empty") {
       proxyNotice(before === "unavailable"
         ? "Die B2B-Proxy-Einstellung ist auf diesem TV nicht verfügbar."
@@ -379,6 +380,7 @@
     }
     state.ownedProxyAddr = addr;
     proxyNotice("Lokaler Proxy eingestellt. Ob eine andere App ihn nutzt, ist unbekannt.", "local-confirmed");
+    return true;
   }
 
   function clearSystemProxy() {
@@ -433,6 +435,7 @@
 
   function refreshAll(periodic) {
     if (document.hidden === true) return;
+    checkNetflixDeadline();
     var force = periodic !== true;
     if (force || lastProfilePoll === null || nowMs() - lastProfilePoll >= 10000) refreshProfiles();
     if (statusBusy) return;
@@ -453,6 +456,7 @@
         renderStatus();
         renderQR();
         startBackgroundService();
+        advanceNetflixFlow();
         return;
       }
 
@@ -464,6 +468,7 @@
       var changedActive = state.activeId !== (d.activeId || "");
       state.vpnState = d.state;
       state.activeId = d.activeId || "";
+      if (state.activeId) state.lastSelectedId = state.activeId;
       state.httpProxy = d.httpProxy || "127.0.0.1:8080";
       state.socksProxy = d.socksProxy || "127.0.0.1:1080";
       state.setupUrl = d.setupUrl || state.setupUrl;
@@ -501,6 +506,7 @@
 
       renderStatus();
       renderQR();
+      advanceNetflixFlow();
     });
   }
 
@@ -566,6 +572,7 @@
 
   function activateProfile(id, name) {
     if (!state.daemonOnline) { toast("Hintergrunddienst läuft noch nicht."); return; }
+    state.lastSelectedId = id;
     toast("Verbinde mit „" + name + "“…");
     xhrJSON("POST", "/api/profiles/" + encodeURIComponent(id) + "/activate", {}, function (err) {
       if (err) toast("Fehler: " + err.message);
@@ -621,21 +628,195 @@
     });
   }
 
-  // A WireGuard handshake, tunnel IP and even a configured HTTP proxy do not
-  // prove that Netflix will use this route. Never launch, change a profile, or
-  // start a disconnect timer from a button that cannot establish that fact.
-  function showExternalAppRoute() {
-    state.routeHelpOpen = true;
-    // Probe the getter only: no setter, network request, timer or launch.
-    var api = window.webapis && window.webapis.network;
-    var current = readProxyState(api, state.httpProxy);
-    if (current === "unavailable") state.proxyNote = "B2B-Proxy auf diesem TV nicht unterstützt.";
-    else if (current === "unverified") state.proxyNote = "B2B-Proxy nicht prüfbar.";
-    else if (current === "empty") state.proxyNote = "B2B-Proxy lesbar, kein Proxy gesetzt.";
-    else if (current === "local") state.proxyNote = "Lokaler Proxy eingetragen; Netflix-Nutzung nicht nachgewiesen.";
-    else state.proxyNote = "TV-Proxy nicht als lokaler Proxy bestätigt.";
+  // Explicit Netflix workflow. A handshake or a verified local HTTP proxy
+  // is never proof of Netflix routing; no implicit fallback or timed disconnect.
+  var netflixFlow = null, netflixActivationBusy = false, netflixDialog = null;
+
+  function makeNetflixDialog() {
+    if (netflixDialog) return netflixDialog;
+    var overlay = document.createElement("div");
+    overlay.id = "netflixDialog";
+    overlay.className = "netflix-dialog";
+    overlay.style.display = "none";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-labelledby", "netflixDialogTitle");
+    var box = document.createElement("div");
+    box.className = "netflix-dialog-card";
+    var title = document.createElement("h2");
+    title.id = "netflixDialogTitle";
+    title.textContent = "Netflix öffnen";
+    var msg = document.createElement("p");
+    msg.id = "netflixDialogMessage";
+    msg.setAttribute("aria-live", "polite");
+    var actions = document.createElement("div");
+    actions.className = "netflix-dialog-actions";
+    var cancel = document.createElement("button");
+    cancel.id = "btnNetflixCancel";
+    cancel.className = "btn focusable";
+    cancel.textContent = "Abbrechen";
+    cancel.addEventListener("click", closeNetflixDialog);
+    var proceed = document.createElement("button");
+    proceed.id = "btnNetflixContinue";
+    proceed.className = "btn focusable";
+    proceed.textContent = "Netflix trotzdem öffnen";
+    proceed.addEventListener("click", function () {
+      if (netflixFlow && netflixFlow.phase === "warning") launchNetflix(netflixFlow);
+    });
+    box.appendChild(title);
+    box.appendChild(msg);
+    actions.appendChild(cancel);
+    actions.appendChild(proceed);
+    box.appendChild(actions);
+    overlay.appendChild(box);
+    var app = document.querySelector && document.querySelector(".app");
+    (app || document.body).appendChild(overlay);
+    netflixDialog = { overlay: overlay, message: msg, cancel: cancel, proceed: proceed };
+    return netflixDialog;
+  }
+
+  function showNetflixDialog(message, allowContinue) {
+    var dialog = makeNetflixDialog();
+    dialog.overlay.style.display = "flex";
+    dialog.message.textContent = message;
+    dialog.proceed.style.display = allowContinue ? "" : "none";
+    dialog.proceed.disabled = !allowContinue;
+    // Safe default: an extra OK press cannot accidentally open a possibly
+    // unprotected route. The user must explicitly move to Continue.
+    setFocus(dialog.cancel);
+  }
+
+  function closeNetflixDialog() {
+    netflixFlow = null;
+    if (netflixDialog) netflixDialog.overlay.style.display = "none";
+    if (document.hidden !== true) setFocus(el.btnNetflix);
+  }
+
+  function netflixWarning(reason) {
+    if (!netflixFlow) return;
+    netflixFlow.phase = "warning";
+    state.proxyNote = reason;
     renderStatus();
-    toast("Die App startet oder aktualisiert Netflix nicht. Dein App-Tunnel bleibt unverändert.");
+    showNetflixDialog(reason + " VPN für Netflix nicht bestätigt. Netflix kann über das normale TV-Netzwerk laufen. Für einen TV-weiten VPN-Weg ist ein VPN-Gateway nötig.", true);
+  }
+
+  function launchNetflix(flow) {
+    if (netflixFlow !== flow || flow.phase === "launching" || document.hidden === true) return;
+    flow.phase = "launching";
+    showNetflixDialog("Netflix wird geöffnet. Ob Netflix den VPN nutzt, ist nicht bestätigt.", false);
+    var app = window.tizen && window.tizen.application;
+    function failed() {
+      if (netflixFlow !== flow) return;
+      closeNetflixDialog();
+      state.proxyNote = "Automatischer Netflix-Start fehlgeschlagen. Bitte Netflix am TV öffnen; VPN für Netflix nicht bestätigt.";
+      renderStatus();
+      toast(state.proxyNote);
+    }
+    if (!app || typeof app.launch !== "function") { failed(); return; }
+    try {
+      app.launch("org.tizen.netflix-app", function () {
+        if (netflixFlow !== flow) return;
+        closeNetflixDialog();
+        state.proxyNote = "Netflix gestartet; VPN für Netflix nicht bestätigt.";
+        renderStatus();
+        toast("Netflix geöffnet. App-Tunnel wird nicht automatisch getrennt.");
+      }, failed);
+    } catch (e) { failed(); }
+  }
+
+  function tryNetflixProxy(flow) {
+    var addr = state.httpProxy, api = window.webapis && window.webapis.network;
+    if (!/^127\.0\.0\.1:([1-9][0-9]{0,4})$/.test(addr) || +addr.split(":")[1] > 65535) {
+      netflixWarning("Lokale Proxy-Adresse nicht bestätigt."); return;
+    }
+    var before = readProxyState(api, addr);
+    if (before === "local") {
+      // Existing settings may belong to another process; never take ownership.
+      state.proxyNote = "Lokaler Proxy eingetragen; Netflix-Nutzung nicht nachgewiesen.";
+      renderStatus();
+      launchNetflix(flow);
+    } else if (before === "empty") {
+      if (applySystemProxy(before)) {
+        state.proxyNote = "Lokaler Proxy eingestellt; Netflix-Nutzung nicht nachgewiesen.";
+        renderStatus();
+        launchNetflix(flow);
+      } else netflixWarning(state.proxyNote);
+    } else netflixWarning(before === "unavailable"
+      ? "B2B-Proxy auf diesem TV nicht unterstützt."
+      : before === "unverified" ? "B2B-Proxy nicht prüfbar."
+      : "Bestehender TV-Proxy unverändert; lokaler Proxy nicht bestätigt.");
+  }
+
+  function checkNetflixDeadline() {
+    if (!netflixFlow || netflixFlow.phase === "warning" || netflixFlow.phase === "launching") return;
+    if (nowMs() >= netflixFlow.deadline) netflixWarning("App-Tunnel innerhalb von 20 Sekunden nicht bestätigt.");
+  }
+
+  function advanceNetflixFlow() {
+    var flow = netflixFlow;
+    if (!flow || flow.phase === "warning" || flow.phase === "launching" || flow.phase === "activate") return;
+    checkNetflixDeadline();
+    if (flow.phase === "warning") return;
+    if (!state.daemonOnline) {
+      netflixWarning("WireGuard-Dienst nicht erreichbar."); return;
+    }
+    if (state.vpnState === "connected") {
+      if (flow.targetId && state.activeId !== flow.targetId) {
+        netflixWarning("Das aktive Profil hat sich geändert. Bitte erneut prüfen."); return;
+      }
+      tryNetflixProxy(flow); return;
+    }
+    if (state.vpnState === "connecting") {
+      if (!flow.targetId) flow.targetId = state.activeId;
+      if (flow.targetId && state.activeId !== flow.targetId) {
+        netflixWarning("Das aktive Profil hat sich geändert. Bitte erneut prüfen."); return;
+      }
+      flow.phase = "wait";
+      return;
+    }
+    if (flow.phase === "wait") {
+      netflixWarning("Der App-Tunnel konnte nicht bestätigt werden."); return;
+    }
+    if (netflixActivationBusy) {
+      netflixWarning("Eine Profilverbindung wird bereits bearbeitet. Bitte später erneut prüfen."); return;
+    }
+    if (profileBusy) return;
+    var selected = null, preferred = state.activeId || state.lastSelectedId;
+    for (var i = 0; i < state.profiles.length; i++) {
+      if (state.profiles[i].id === preferred) selected = state.profiles[i];
+    }
+    if (!selected && state.profiles.length === 1) selected = state.profiles[0];
+    if (!selected || !selected.id) {
+      netflixWarning(state.profiles.length
+        ? "Bitte zuerst das gewünschte WireGuard-Profil auswählen."
+        : "Kein WireGuard-Profil vorhanden. Bitte zuerst per QR-Code einrichten.");
+      return;
+    }
+    flow.targetId = selected.id;
+    flow.phase = "activate";
+    netflixActivationBusy = true;
+    showNetflixDialog("App-Tunnel wird verbunden… Der Netflix-Netzwerkweg wird danach separat geprüft.", false);
+    pollGeneration++;
+    xhrJSON("POST", "/api/profiles/" + encodeURIComponent(selected.id) + "/activate?ifIdle=1", {}, function (err) {
+      netflixActivationBusy = false;
+      if (netflixFlow !== flow || flow.phase !== "activate") return;
+      if (err) { netflixWarning("Verbindungsversuch zum App-Tunnel fehlgeschlagen."); return; }
+      state.lastSelectedId = selected.id;
+      flow.phase = "wait";
+      invalidatePoll();
+      refreshAll(true);
+    });
+  }
+
+  function beginNetflixFlow() {
+    if (netflixFlow) return;
+    state.routeHelpOpen = true;
+    netflixFlow = { phase: "fresh", deadline: nowMs() + 20000, targetId: "" };
+    showNetflixDialog("Prüfe App-Tunnel und Verbindungsweg…", false);
+    // Do not re-use an in-flight status snapshot from before this explicit
+    // action. The existing single-flight status loop will take a fresh sample.
+    pollGeneration++;
+    refreshAll();
   }
 
   // =====================================================================
@@ -644,6 +825,8 @@
   var currentFocused = null;
 
   function getFocusables() {
+    if (netflixFlow && netflixDialog) return netflixFlow.phase === "warning"
+      ? [netflixDialog.cancel, netflixDialog.proceed] : [netflixDialog.cancel];
     var nodes = document.querySelectorAll("[data-focus]");
     var list = [];
     for (var i = 0; i < nodes.length; i++) {
@@ -723,6 +906,15 @@
 
   document.addEventListener("keydown", function (ev) {
     var code = ev.keyCode;
+    if (netflixFlow && (code === 10009 || code === 27)) {
+      ev.preventDefault(); closeNetflixDialog(); return;
+    }
+    if (netflixFlow && code === 9) {
+      ev.preventDefault();
+      if (netflixFlow.phase === "warning") setFocus(currentFocused === netflixDialog.cancel
+        ? netflixDialog.proceed : netflixDialog.cancel);
+      return;
+    }
     if (code === 37) { ev.preventDefault(); moveFocusSpatial("left"); }
     else if (code === 38) { ev.preventDefault(); moveFocusSpatial("up"); }
     else if (code === 39) { ev.preventDefault(); moveFocusSpatial("right"); }
@@ -741,7 +933,7 @@
   el.btnUpdate.addEventListener("click", handleUpdateButton);
   el.btnToggle.addEventListener("click", toggleConnection);
   el.btnCheckIp.addEventListener("click", checkIp);
-  el.btnNetflix.addEventListener("click", showExternalAppRoute);
+  el.btnNetflix.addEventListener("click", beginNetflixFlow);
   el.btnProxy.addEventListener("click", toggleSystemProxy);
   el.btnRefresh.addEventListener("click", function () {
     toast("Aktualisiere…");
@@ -761,6 +953,8 @@
   // Same labels when signed UI code runs inside older packaged HTML.
   if (el.rx.previousElementSibling) el.rx.previousElementSibling.textContent = "WG-Transport · Empfang";
   if (el.tx.previousElementSibling) el.tx.previousElementSibling.textContent = "WG-Transport · Versand";
+  var proxyTitle = document.querySelector && document.querySelector(".proxy-title");
+  if (proxyTitle) proxyTitle.textContent = "Lokaler Proxy";
   fitViewport();
   if (window.addEventListener) window.addEventListener("resize", fitViewport);
   renderStatus();
@@ -769,8 +963,12 @@
   refreshAll();
   setInterval(function () { refreshAll(true); }, 1000);
   document.addEventListener("visibilitychange", function () {
+    if (document.hidden === true && netflixFlow) closeNetflixDialog();
     invalidatePoll();
-    if (document.hidden !== true) { renderStatus(); refreshAll(); }
+    if (document.hidden !== true) {
+      if (netflixDialog && (currentFocused === netflixDialog.cancel || currentFocused === netflixDialog.proceed)) setFocus(el.btnNetflix);
+      renderStatus(); refreshAll();
+    }
   });
 
   window.__wgTvRoutingUiReady = true;

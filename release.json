@@ -1,7 +1,7 @@
 {
   "name": "WireGuard TV",
-  "version": "1.2.0",
-  "build": 5,
+  "version": "1.2.1",
+  "build": 6,
   "channel": "stable",
   "repo": "tariktech7/wireguard-tizen",
   "updateBranch": "tizen-updates",

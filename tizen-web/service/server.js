@@ -458,6 +458,15 @@ function handleApiRequest(req, res) {
     if (rest.length === 2 && rest[1] === "activate" && req.method === "POST") {
       var target = findProfile(id);
       if (!target) { sendJSON(res, 404, { error: "Profil nicht gefunden" }); return; }
+      // The Netflix shortcut must not reset a tunnel activated by another client
+      // between the TV's status sample and this request. Manual switching is unchanged.
+      if (parsed.query.ifIdle === "1") {
+        var current = wgClient.getStatus().state;
+        if (current !== "disconnected" && current !== "error") {
+          sendJSON(res, 409, { error: "Eine Tunnelverbindung ist bereits aktiv oder wird aufgebaut." });
+          return;
+        }
+      }
       connectProfile(target, function (connErr) {
         if (connErr) { sendJSON(res, 502, { error: connErr.message }); return; }
         sendJSON(res, 200, { ok: true, activeId: target.id });

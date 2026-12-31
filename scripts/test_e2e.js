@@ -619,6 +619,12 @@ async function testEndToEndWireGuardTunnel() {
       if (st.state === "connected") { connected = true; break; }
     }
     assert(connected && handshakeCount === 1, "WireGuard handshake did not complete");
+    const guardBefore = (await httpRequest("GET", "http://127.0.0.1:18787/api/status")).json();
+    const guarded = await httpRequest("POST", "http://127.0.0.1:18787/api/profiles/" + encodeURIComponent(upload.json().profile.id) + "/activate?ifIdle=1", {}, {});
+    assert.strictEqual(guarded.status, 409, "Netflix shortcut cannot reactivate a live tunnel");
+    const guardAfter = (await httpRequest("GET", "http://127.0.0.1:18787/api/status")).json();
+    assert.strictEqual(guardAfter.trafficEpoch, guardBefore.trafficEpoch);
+    assert.strictEqual(guardAfter.state, "connected");
 
     // 1) IP check through WireGuard DNS + TCP
     const ipCheck = (await httpRequest("GET", "http://127.0.0.1:18787/api/check-ip")).json();

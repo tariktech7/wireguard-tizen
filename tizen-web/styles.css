@@ -25,6 +25,7 @@ html, body {
 }
 
 .app {
+  position: relative;
   width: 1920px;
   height: 1080px;
   padding: 44px 56px 36px;
@@ -423,3 +424,28 @@ code {
 .keys span + span {
   margin-left: 26px;
 }
+
+/* Dynamically inserted by app.js, including older OTA-compatible HTML. */
+.netflix-dialog {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  align-items: center;
+  justify-content: center;
+  background: rgba(3, 5, 9, 0.88);
+}
+.netflix-dialog-card {
+  width: 920px;
+  max-width: 90%;
+  padding: 48px;
+  border: 2px solid #2a3548;
+  border-radius: 28px;
+  background: #11161f;
+}
+.netflix-dialog-card h2 { font-size: 34px; margin: 0 0 20px; }
+.netflix-dialog-card p { color: #d3dded; font-size: 25px; line-height: 1.5; margin: 0 0 32px; }
+.netflix-dialog-actions { display: flex; justify-content: flex-end; }
+.netflix-dialog-actions .btn + .btn { margin-left: 20px; border-color: var(--warn); }
