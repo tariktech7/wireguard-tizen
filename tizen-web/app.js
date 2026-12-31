@@ -383,7 +383,15 @@
       if (st && st.available) {
         state.updateAvailable = st.available;
         renderStatus();
-        toast("Neues Update verfügbar: v" + st.available.version + " (nochmal OK drücken zum Installieren).");
+        toast("Update v" + st.available.version + " gefunden — installiere direkt…");
+        xhrJSON("POST", "/api/update/install", {}, function (instErr) {
+          if (instErr) {
+            toast("Update fehlgeschlagen: " + instErr.message);
+            return;
+          }
+          toast("Update v" + st.available.version + " installiert! Starte neu…");
+          setTimeout(function () { location.reload(); }, 1800);
+        });
       } else if (st && st.lastError) {
         toast(st.lastError);
       } else {
