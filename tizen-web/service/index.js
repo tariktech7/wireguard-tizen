@@ -16,11 +16,15 @@ var path = require("path");
 var http = require("http");
 var https = require("https");
 
-var PACKAGED_VERSION = "1.1.0";
-var PACKAGED_BUILD = 2;
+var PACKAGED_VERSION = "1.2.0";
+var PACKAGED_BUILD = 5;
 var COMPATIBILITY = computeCompatibility();
+var GITHUB_REPO = "tariktech7/wireguard-tizen";
+var UPDATE_BRANCH = "tizen-updates";
+var UPDATE_FILE = "wg-tizen-update.json";
+var GITHUB_REF_API = "https://api.github.com/repos/" + GITHUB_REPO + "/git/refs/heads/" + UPDATE_BRANCH;
 var UPDATE_URL = process.env.WG_UPDATE_URL ||
-  "https://raw.githubusercontent.com/tariktech7/wireguard-tizen/tizen-updates/wg-tizen-update.json";
+  "https://raw.githubusercontent.com/" + GITHUB_REPO + "/" + UPDATE_BRANCH + "/" + UPDATE_FILE;
 var SIGNATURE_PREFIX = "WireGuard Tizen update v1\n";
 var MAX_ENVELOPE_BYTES = 900000;
 var ALLOWED_SERVICE_FILES = [
@@ -135,7 +139,25 @@ function verifyEnvelope(envelope) {
 function fetchUrl(urlStr, redirectsLeft, cb) {
   var isHttps = urlStr.indexOf("https://") === 0;
   var mod = isHttps ? https : http;
-  var req = mod.get(urlStr, function (res) {
+  var parsed;
+  try {
+    parsed = require("url").parse(urlStr);
+  } catch (e) {
+    cb(e);
+    return;
+  }
+  var reqOpts = {
+    hostname: parsed.hostname,
+    port: parsed.port || (isHttps ? 443 : 80),
+    path: parsed.path || "/",
+    method: "GET",
+    headers: {
+      "User-Agent": "WireGuardTV-Tizen/" + PACKAGED_VERSION,
+      "Accept": "application/json",
+      "Cache-Control": "no-cache"
+    }
+  };
+  var req = mod.request(reqOpts, function (res) {
     if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
       res.resume();
       fetchUrl(res.headers.location, redirectsLeft - 1, cb);
@@ -168,6 +190,30 @@ function fetchUrl(urlStr, redirectsLeft, cb) {
   req.on("error", function (err) {
     cb(new Error("GitHub nicht erreichbar: " + err.message));
   });
+  req.end();
+}
+
+function resolveLatestUpdateUrl(cb) {
+  // Custom URL override (e.g. local tests) skips GitHub ref API
+  if (process.env.WG_UPDATE_URL) {
+    cb(UPDATE_URL);
+    return;
+  }
+  var refApi = process.env.WG_GITHUB_REF_API || GITHUB_REF_API;
+  fetchUrl(refApi, 2, function (err, raw) {
+    if (!err && raw) {
+      try {
+        var refObj = JSON.parse(raw);
+        var sha = refObj && refObj.object && refObj.object.sha;
+        if (typeof sha === "string" && /^[a-f0-9]{40}$/i.test(sha)) {
+          cb("https://raw.githubusercontent.com/" + GITHUB_REPO + "/" + sha + "/" + UPDATE_FILE);
+          return;
+        }
+      } catch (e) {}
+    }
+    // Fallback to branch URL if GitHub API is unreachable or rate-limited
+    cb(UPDATE_URL + (UPDATE_URL.indexOf("?") >= 0 ? "&" : "?") + "t=" + Date.now());
+  });
 }
 
 function getUpdateStatus() {
@@ -199,42 +245,41 @@ function checkForUpdates(cb) {
   }
   isChecking = true;
   lastUpdateError = "";
-  var cacheBust = Math.floor(Date.now() / 60000);
-  var sep = UPDATE_URL.indexOf("?") >= 0 ? "&" : "?";
-  var url = UPDATE_URL + sep + "minute=" + cacheBust;
 
-  fetchUrl(url, 3, function (err, raw) {
-    isChecking = false;
-    lastCheckAt = Date.now();
-    if (err) {
-      lastUpdateError = err.message;
-      if (cb) cb(err, getUpdateStatus());
-      return;
-    }
-    var bundle;
-    try {
-      var envelope = JSON.parse(raw);
-      bundle = verifyEnvelope(envelope);
-      bundle._rawEnvelope = envelope;
-    } catch (verifyErr) {
-      lastUpdateError = verifyErr.message;
-      if (cb) cb(verifyErr, getUpdateStatus());
-      return;
-    }
+  resolveLatestUpdateUrl(function (url) {
+    fetchUrl(url, 3, function (err, raw) {
+      isChecking = false;
+      lastCheckAt = Date.now();
+      if (err) {
+        lastUpdateError = err.message;
+        if (cb) cb(err, getUpdateStatus());
+        return;
+      }
+      var bundle;
+      try {
+        var envelope = JSON.parse(raw);
+        bundle = verifyEnvelope(envelope);
+        bundle._rawEnvelope = envelope;
+      } catch (verifyErr) {
+        lastUpdateError = verifyErr.message;
+        if (cb) cb(verifyErr, getUpdateStatus());
+        return;
+      }
 
-    if (bundle.compatibility !== COMPATIBILITY && bundle.compatibility !== "*") {
-      availableUpdate = null;
-      lastUpdateError = "Neues WGT-Paket über Apps2Samsung erforderlich (Kompatibilität geändert).";
+      if (bundle.compatibility !== COMPATIBILITY && bundle.compatibility !== "*") {
+        availableUpdate = null;
+        lastUpdateError = "Neues WGT-Paket über Apps2Samsung erforderlich (Kompatibilität geändert).";
+        if (cb) cb(null, getUpdateStatus());
+        return;
+      }
+      var blocked = updateState.blocked || 0;
+      if (bundle.build > activeMeta.build && bundle.build > blocked) {
+        availableUpdate = bundle;
+      } else {
+        availableUpdate = null;
+      }
       if (cb) cb(null, getUpdateStatus());
-      return;
-    }
-    var blocked = updateState.blocked || 0;
-    if (bundle.build > activeMeta.build && bundle.build > blocked) {
-      availableUpdate = bundle;
-    } else {
-      availableUpdate = null;
-    }
-    if (cb) cb(null, getUpdateStatus());
+    });
   });
 }
 
