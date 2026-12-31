@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns="http://tizen.org/ns/packages"
+          api-version="5.0"
+          package="local.tarik.wgtizen"
+          version="0.1.0">
+  <profile name="tv" />
+  <ui-application appid="local.tarik.wgtizen"
+                  exec="WireGuardTizen.dll"
+                  type="dotnet"
+                  multiple="false"
+                  taskmanage="true"
+                  nodisplay="false"
+                  launch_mode="single">
+    <label>WireGuard TV</label>
+    <icon>icon.png</icon>
+    <metadata key="http://tizen.org/metadata/prefer_dotnet_aot" value="false" />
+  </ui-application>
+  <privileges>
+    <privilege>http://tizen.org/privilege/internet</privilege>
+    <privilege>http://tizen.org/privilege/network.get</privilege>
+  </privileges>
+  <feature name="http://tizen.org/feature/network.wifi">true</feature>
+  <feature name="http://tizen.org/feature/network.ethernet">true</feature>
+</manifest>

@@ -1,0 +1,28 @@
+# Geheimnisse und echte WireGuard-Konfigurationen niemals committen
+*.conf
+*.key
+*.p12
+*.pwd
+*private*.pem
+profiles.json
+wg-profiles.json
+update-state.json
+live-ui.json
+live-service/
+state/
+
+# Build-Artefakte
+bin/
+dist/
+*.wgt
+*.tpk
+daemon/wg-tizen-daemon*
+tizen-net/bin/
+tizen-net/obj/
+tizen-net/shared/res/wg-tizen-daemon*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

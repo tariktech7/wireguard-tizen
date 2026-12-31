@@ -1,0 +1,20 @@
+<Project Sdk="Tizen.NET.Sdk/1.1.9">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Tizen 5.0 API-Level für maximale Kompatibilität (Tizen 5 bis neuer).
+         Bei neueren TVs/Tizen Studio ggf. auf net6.0-tizen8.0 anheben (wie tailscale/tailscale-tizen). -->
+    <TargetFramework>tizen50</TargetFramework>
+    <AssemblyName>WireGuardTizen</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Tizen.NET" Version="10.0.0.17534" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Hier liegt das cross-kompilierte Go-Binary (ARMv7 für Samsung Smart TVs) -->
+    <Content Include="shared\res\wg-tizen-daemon" Condition="Exists('shared\res\wg-tizen-daemon')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+</Project>

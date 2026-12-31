@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1920, initial-scale=1">
+  <title>WireGuard TV</title>
+  <link id="packaged-css" rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="logo-group">
+        <div class="logo-mark">WG</div>
+        <div>
+          <h1>WireGuard TV <span id="versionTag" class="version-tag">v1.1.0</span></h1>
+          <div class="subtitle">FRITZ!Box-Heimnetz · Userspace-Tunnel (Tizen 5+)</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button id="btnUpdate" class="btn small focusable" data-focus>Updates prüfen</button>
+        <div id="daemonBadge" class="badge">Suche Daemon…</div>
+      </div>
+    </header>
+
+    <main class="grid">
+      <!-- Linke Spalte: Verbindung & Proxy -->
+      <section class="panel status-panel">
+        <div class="status-head">
+          <div id="statusRing" class="status-ring disconnected">
+            <span id="statusDot" class="status-dot"></span>
+          </div>
+          <div>
+            <div id="statusLabel" class="status-label">Getrennt</div>
+            <div id="statusDetail" class="status-detail">Kein aktiver WireGuard-Tunnel</div>
+          </div>
+        </div>
+
+        <div class="metrics">
+          <div class="metric">
+            <span class="k">Handshake</span>
+            <span id="metricHandshake" class="v">—</span>
+          </div>
+          <div class="metric">
+            <span class="k">Empfangen</span>
+            <span id="metricRx" class="v">0 KB</span>
+          </div>
+          <div class="metric">
+            <span class="k">Gesendet</span>
+            <span id="metricTx" class="v">0 KB</span>
+          </div>
+          <div class="metric">
+            <span class="k">Tunnel-IP</span>
+            <span id="metricIp" class="v">—</span>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="btnToggle" class="btn primary focusable" data-focus>Verbinden</button>
+          <button id="btnCheckIp" class="btn focusable" data-focus>Heim-IP prüfen</button>
+        </div>
+        <div class="actions">
+          <button id="btnNetflix" class="btn focusable" data-focus style="flex:1;">Netflix aktualisieren (Experimentell)</button>
+        </div>
+
+        <div class="proxy-box">
+          <div class="proxy-row">
+            <div>
+              <div class="proxy-title">System-Proxy setzen (Experimentell)</div>
+              <div id="proxyInfo" class="proxy-desc">
+                Leitet HTTP/HTTPS über <code>127.0.0.1:8080</code> (via <code>webapis.network</code>).
+              </div>
+            </div>
+            <button id="btnProxy" class="btn small focusable" data-focus>Proxy setzen</button>
+          </div>
+          <div class="proxy-meta">
+            HTTP-Proxy: <code id="httpProxyAddr">127.0.0.1:8080</code> ·
+            SOCKS5: <code id="socksProxyAddr">127.0.0.1:1080</code>
+          </div>
+        </div>
+      </section>
+
+      <!-- Mittlere Spalte: QR-Code Setup -->
+      <section class="panel qr-panel">
+        <h2>Mit Handy einrichten</h2>
+        <p class="panel-sub">QR-Code scannen, FRITZ!Box <code>.conf</code> wählen und an den TV senden.</p>
+        <div class="qr-frame">
+          <canvas id="qrCanvas" width="280" height="280" aria-label="Setup QR-Code"></canvas>
+        </div>
+        <div id="setupUrlText" class="setup-url">http://127.0.0.1:8787/setup</div>
+        <div class="token-row">
+          Setup-Token: <code id="setupTokenText">—</code>
+        </div>
+      </section>
+
+      <!-- Rechte Spalte: Profile -->
+      <section class="panel profiles-panel">
+        <div class="profiles-head">
+          <h2>Profile</h2>
+          <button id="btnRefresh" class="btn small focusable" data-focus>Aktualisieren</button>
+        </div>
+        <div id="profilesList" class="profiles-list">
+          <div class="empty">Noch keine Profile gespeichert. Scanne den QR-Code mit dem Handy.</div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div id="toast" class="toast">Bereit. Navigation mit Pfeiltasten &amp; OK.</div>
+      <div class="keys">
+        <span>◀ ▲ ▼ ▶ Auswählen</span>
+        <span>OK Bestätigen</span>
+        <span>Zurück Beenden</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Samsung Product API (nur auf echtem TV vorhanden) -->
+  <script type="text/javascript" src="$WEBAPIS/webapis/webapis.js"></script>
+  <script src="boot.js"></script>
+</body>
+</html>
