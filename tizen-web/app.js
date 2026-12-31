@@ -255,24 +255,42 @@
     if (cb) cb();
   }
 
+  function reportProxyDiag(diag) {
+    xhrJSON("POST", "/api/proxy-diag", diag, function () {});
+  }
+
+  function readProxyInfoSafe(netApi) {
+    if (!netApi || typeof netApi.getProxyserverInfo !== "function") return null;
+    try { return netApi.getProxyserverInfo(); } catch (e) { return "ERR: " + (e.message || e); }
+  }
+
   function applySystemProxy() {
     var netApi = window.webapis && window.webapis.network;
     if (!netApi || typeof netApi.setProxyserverInfo !== "function") {
       el.proxyInfo.textContent = "webapis.network.setProxyserverInfo auf diesem Gerät nicht verfügbar.";
       toast("System-Proxy API nur auf echtem Samsung Tizen TV verfügbar.");
+      reportProxyDiag({ available: false, methodTried: "none", before: null, after: null, error: "API missing" });
       return false;
     }
+    var before = readProxyInfoSafe(netApi);
+    var parts = state.httpProxy.split(":");
+    var host = parts[0] || "127.0.0.1";
+    var port = parts[1] || "8080";
+    // Laut Samsung-Doku erwartet url das "http://"-Schema
+    var urlWithScheme = host.indexOf("http://") === 0 ? host : ("http://" + host);
     try {
-      var parts = state.httpProxy.split(":");
-      netApi.setProxyserverInfo("", "", parts[0] || "127.0.0.1", parts[1] || "8080");
+      netApi.setProxyserverInfo("", "", urlWithScheme, port);
+      var after = readProxyInfoSafe(netApi);
       state.proxyApplied = true;
-      el.proxyInfo.textContent = "Proxy aktiv auf " + state.httpProxy + " (Wirkung je nach TV-App prüfen).";
-      toast("System-Proxy aktiviert.");
+      el.proxyInfo.textContent = "Proxy gesetzt (" + urlWithScheme + ":" + port + "). Treffer-Zähler prüfen!";
+      toast("System-Proxy aktiviert (" + urlWithScheme + ":" + port + ").");
+      reportProxyDiag({ available: true, methodTried: urlWithScheme + ":" + port, before: before, after: after, error: "" });
       renderStatus();
       return true;
     } catch (e) {
       el.proxyInfo.textContent = "API-Fehler: " + (e.message || e.code || e);
       toast("System-Proxy konnte nicht gesetzt werden.");
+      reportProxyDiag({ available: true, methodTried: urlWithScheme + ":" + port, before: before, after: null, error: String(e.message || e.code || e) });
       return false;
     }
   }
@@ -312,6 +330,12 @@
       el.handshake.textContent = formatHandshake(d.handshake);
       el.rx.textContent = formatBytes(d.rxBytes);
       el.tx.textContent = formatBytes(d.txBytes);
+
+      if (d.proxyStats && (d.proxyStats.httpHits || d.proxyStats.connectHits || d.proxyStats.socksHits || d.proxyStats.errors)) {
+        el.proxyInfo.textContent = "Proxy-Treffer: " + d.proxyStats.httpHits + " HTTP / " +
+          d.proxyStats.connectHits + " HTTPS / " + d.proxyStats.socksHits + " SOCKS" +
+          (d.proxyStats.errors ? (" · Fehler: " + d.proxyStats.errors) : "");
+      }
 
       if (d.proxyResetPending) {
         clearSystemProxy(function () {

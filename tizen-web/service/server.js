@@ -29,6 +29,8 @@ var httpProxyServer = null;
 var socksProxyServer = null;
 var wgClient = null;
 var netstack = null;
+var proxyStats = proxyMod.createStats();
+var proxyDiag = { available: null, methodTried: "", before: null, after: null, error: "" };
 var setupToken = "";
 var profiles = [];
 var activeId = "";
@@ -346,6 +348,8 @@ function handleApiRequest(req, res) {
       handshake: st.handshake,
       httpProxy: "127.0.0.1:" + HTTP_PROXY_PORT,
       socksProxy: "127.0.0.1:" + SOCKS_PROXY_PORT,
+      proxyStats: proxyStats,
+      proxyDiag: proxyDiag,
       tvIp: tvIp,
       setupUrl: "http://" + tvIp + ":" + API_PORT + "/setup?token=" + setupToken,
       setupToken: setupToken,
@@ -479,6 +483,15 @@ function handleApiRequest(req, res) {
     return;
   }
 
+  if (pathname === "/api/proxy-diag" && req.method === "POST") {
+    if (!isAuthorized(req, parsed)) { sendJSON(res, 401, { error: "Nicht autorisiert" }); return; }
+    readJsonBody(req, 4096, function (err, body) {
+      if (!err && body) proxyDiag = body;
+      sendJSON(res, 200, { ok: true });
+    });
+    return;
+  }
+
   if (pathname === "/api/check-ip" && req.method === "GET") {
     performTunnelIpCheck(function (err, ip) {
       if (err) { sendJSON(res, 502, { error: err.message }); return; }
@@ -497,6 +510,8 @@ function start(apiBridge, onReady) {
   dataDir = bridge.getDataDir();
   wgClient = new wgMod.WireGuardClient();
   netstack = new netstackMod.NetStack(wgClient);
+  proxyStats = proxyMod.createStats();
+  proxyDiag = { available: null, methodTried: "", before: null, after: null, error: "" };
   setupToken = c.randomBytes(6).toString("hex");
   profiles = [];
   activeId = "";
@@ -516,13 +531,13 @@ function start(apiBridge, onReady) {
     markBound();
   });
 
-  httpProxyServer = proxyMod.createHTTPProxy(netstack);
+  httpProxyServer = proxyMod.createHTTPProxy(netstack, proxyStats);
   httpProxyServer.listen(HTTP_PROXY_PORT, "127.0.0.1", function () {
     console.log("[WG-Service] HTTP/HTTPS-Proxy auf 127.0.0.1:" + HTTP_PROXY_PORT);
     markBound();
   });
 
-  socksProxyServer = proxyMod.createSOCKS5Proxy(netstack);
+  socksProxyServer = proxyMod.createSOCKS5Proxy(netstack, proxyStats);
   socksProxyServer.listen(SOCKS_PROXY_PORT, "127.0.0.1", function () {
     console.log("[WG-Service] SOCKS5-Proxy auf 127.0.0.1:" + SOCKS_PROXY_PORT);
     markBound();

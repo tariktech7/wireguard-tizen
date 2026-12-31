@@ -1,6 +1,7 @@
 /*
  * Local HTTP/HTTPS (CONNECT) Proxy and SOCKS5 Proxy backed by WireGuard NetStack
  * Strict ES5 / Node.js v4.4.3 compatible.
+ * Includes live telemetry counters to verify whether TV apps actually route through the proxy.
  */
 "use strict";
 
@@ -8,6 +9,18 @@ var http = require("http");
 var net = require("net");
 var urlMod = require("url");
 var c = require("./crypto");
+
+function createStats() {
+  return {
+    httpHits: 0,
+    connectHits: 0,
+    socksHits: 0,
+    errors: 0,
+    bytesRelayed: 0,
+    lastTarget: "",
+    lastError: ""
+  };
+}
 
 function splitHostPort(authority, defaultPort) {
   var s = (authority || "").trim();
@@ -24,12 +37,19 @@ function splitHostPort(authority, defaultPort) {
   };
 }
 
-function createHTTPProxy(netstack) {
+function createHTTPProxy(netstack, stats) {
+  stats = stats || createStats();
+
   var server = http.createServer(function (req, res) {
+    stats.httpHits += 1;
     var parsed = urlMod.parse(req.url);
     var host = parsed.hostname;
     var port = parseInt(parsed.port, 10) || 80;
+    stats.lastTarget = (host || "?") + ":" + port;
+
     if (!host) {
+      stats.errors += 1;
+      stats.lastError = "Ungültige Proxy-Anfrage";
       res.writeHead(400);
       res.end("Ungültige Proxy-Anfrage");
       return;
@@ -37,13 +57,15 @@ function createHTTPProxy(netstack) {
 
     netstack.connectTCP(host, port, function (err, upstream) {
       if (err) {
+        stats.errors += 1;
+        stats.lastError = err.message;
         res.writeHead(502);
         res.end("WireGuard-Tunnel nicht erreichbar: " + err.message);
         return;
       }
 
-      var path = parsed.path || "/";
-      var rawReq = req.method + " " + path + " HTTP/1.1\r\n";
+      var reqPath = parsed.path || "/";
+      var rawReq = req.method + " " + reqPath + " HTTP/1.1\r\n";
       var hasHost = false;
       for (var k in req.headers) {
         if (!req.headers.hasOwnProperty(k)) continue;
@@ -58,12 +80,16 @@ function createHTTPProxy(netstack) {
       upstream.write(rawReq);
       var rawRes = res.socket || res.connection;
       if (rawRes) {
+        req.on("data", function (ch) { stats.bytesRelayed += ch.length; });
+        upstream.on("data", function (ch) { stats.bytesRelayed += ch.length; });
         req.pipe(upstream);
         upstream.pipe(rawRes);
         upstream.on("end", function () {
           try { rawRes.end(); } catch (e) {}
         });
-        upstream.on("error", function () {
+        upstream.on("error", function (upErr) {
+          stats.errors += 1;
+          stats.lastError = upErr.message;
           try { rawRes.destroy(); } catch (e) {}
         });
         rawRes.on("error", function () {
@@ -76,9 +102,14 @@ function createHTTPProxy(netstack) {
   });
 
   server.on("connect", function (req, clientSocket, head) {
+    stats.connectHits += 1;
     var hp = splitHostPort(req.url, 443);
+    stats.lastTarget = hp.host + ":" + hp.port;
+
     netstack.connectTCP(hp.host, hp.port, function (err, upstream) {
       if (err) {
+        stats.errors += 1;
+        stats.lastError = hp.host + ": " + err.message;
         try {
           clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n" + err.message);
           clientSocket.end();
@@ -91,12 +122,21 @@ function createHTTPProxy(netstack) {
         upstream.destroy();
         return;
       }
-      if (head && head.length > 0) upstream.write(head);
+      if (head && head.length > 0) {
+        stats.bytesRelayed += head.length;
+        upstream.write(head);
+      }
+      clientSocket.on("data", function (ch) { stats.bytesRelayed += ch.length; });
+      upstream.on("data", function (ch) { stats.bytesRelayed += ch.length; });
       clientSocket.pipe(upstream);
       upstream.pipe(clientSocket);
 
       clientSocket.on("error", function () { upstream.destroy(); });
-      upstream.on("error", function () { try { clientSocket.destroy(); } catch (e) {} });
+      upstream.on("error", function (upErr) {
+        stats.errors += 1;
+        stats.lastError = upErr.message;
+        try { clientSocket.destroy(); } catch (e) {}
+      });
       clientSocket.on("close", function () { upstream.destroy(); });
     });
   });
@@ -104,8 +144,11 @@ function createHTTPProxy(netstack) {
   return server;
 }
 
-function createSOCKS5Proxy(netstack) {
+function createSOCKS5Proxy(netstack, stats) {
+  stats = stats || createStats();
+
   return net.createServer(function (client) {
+    stats.socksHits += 1;
     var stage = 0;
     var buf = c.bufAlloc(0);
     var upstream = null;
@@ -121,7 +164,7 @@ function createSOCKS5Proxy(netstack) {
         if (buf[0] !== 0x05) { client.destroy(); return; }
         buf = buf.slice(2 + nmethods);
         stage = 1;
-        client.write(c.bufFrom([0x05, 0x00])); // No-auth
+        client.write(c.bufFrom([0x05, 0x00]));
       }
 
       if (stage === 1) {
@@ -133,33 +176,43 @@ function createSOCKS5Proxy(netstack) {
         var atyp = buf[3];
         var host = "";
         var pos = 4;
-        if (atyp === 0x01) { // IPv4
+        if (atyp === 0x01) {
           if (buf.length < pos + 4 + 2) return;
           host = buf[pos] + "." + buf[pos + 1] + "." + buf[pos + 2] + "." + buf[pos + 3];
           pos += 4;
-        } else if (atyp === 0x03) { // Domain
+        } else if (atyp === 0x03) {
           if (buf.length < pos + 1) return;
           var dlen = buf[pos];
           if (buf.length < pos + 1 + dlen + 2) return;
           host = buf.slice(pos + 1, pos + 1 + dlen).toString("ascii");
           pos += 1 + dlen;
         } else {
+          stats.errors += 1;
+          stats.lastError = "SOCKS5 IPv6-Ziel noch nicht unterstützt";
           client.end(c.bufFrom([0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
           return;
         }
         var port = buf.readUInt16BE(pos);
         var leftover = buf.slice(pos + 2);
+        stats.lastTarget = host + ":" + port;
         stage = 2;
         client.removeListener("data", onData);
 
         netstack.connectTCP(host, port, function (err, up) {
           if (err) {
+            stats.errors += 1;
+            stats.lastError = err.message;
             try { client.end(c.bufFrom([0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0])); } catch (e) {}
             return;
           }
           upstream = up;
           client.write(c.bufFrom([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
-          if (leftover.length > 0) upstream.write(leftover);
+          if (leftover.length > 0) {
+            stats.bytesRelayed += leftover.length;
+            upstream.write(leftover);
+          }
+          client.on("data", function (ch) { stats.bytesRelayed += ch.length; });
+          upstream.on("data", function (ch) { stats.bytesRelayed += ch.length; });
           client.pipe(upstream);
           upstream.pipe(client);
           upstream.on("error", function () { try { client.destroy(); } catch (e) {} });
@@ -174,6 +227,7 @@ function createSOCKS5Proxy(netstack) {
 }
 
 module.exports = {
+  createStats: createStats,
   createHTTPProxy: createHTTPProxy,
   createSOCKS5Proxy: createSOCKS5Proxy
 };
