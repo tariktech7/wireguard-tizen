@@ -84,7 +84,23 @@ Alle 5 Prüfungen liefen grün (`exit 0`):
 - **Node-18-Fix (`service/index.js`):** `Object.prototype.hasOwnProperty.call(require.cache, k)` statt `require.cache.hasOwnProperty(k)`.
 - **Tests:** Alle **6/6** E2E-Tests (`node scripts/test_e2e.js`) grün.
 
-## 8. Nächste Schritte für Claude (nach Tariks v1.1.0-TV-Test)
+## 8. Endgültiger Live-Hardware-Befund (31.12.2026, `v1.1.2 Build 4` & `v1.2.0 Build 5`)
+- **Was zu 100 % bewiesen funktioniert:**
+  1. **Signed GitHub Auto-Update** lief real über die Luft auf Tariks TV: `v1.1.0 (B2)` → **`v1.1.2 (B4)` (`fromUpdate: true`)**, ohne PC/Apps2Samsung.
+  2. **Pure-JS WireGuard (`Noise_IKpsk2`) über IPv6 DS-Lite (`udp6`)** verband sich real mit Tariks FRITZ!Box (`state: "connected"`, `peerFamily: 6`, `tvHasIPv6: true`, `lastError: ""`, `rxBytes: 1536`, `txBytes: 1216`).
+  3. **`v1.2.0 (Build 5)`** ergänzt im Bootloader (`service/index.js`) die **0-Sekunden-GitHub-Commit-SHA-Abfrage** (`api.github.com/repos/.../git/refs/heads/tizen-updates` → unveränderliche SHA-URL), sodass der 5-Minuten-CDN-Cache von `raw.githubusercontent.com` komplett entfällt.
+- **Endgültig bewiesene Plattform-Grenze auf Consumer-Samsung-TVs:**
+  - Während ein Netflix-Film lief, meldete der TV in `/api/status`:
+    - `proxyDiag.before`: **`"ERR: signage apis not supported"`**
+    - `proxyDiag.error`: **`"signage apis not supported"`**
+    - `proxyStats`: **`httpHits: 0, connectHits: 0, socksHits: 0, bytesRelayed: 0`**
+  - Das beweist schwarz auf weiß: **`webapis.network.setProxyserverInfo` / `getProxyserverInfo` sind auf Consumer-Samsung-TVs gesperrt (nur Signage/B2B-Displays).** Zusammen mit fehlendem `/dev/net/tun` und fehlendem `VpnService` kann **keine** Tizen-Drittanbieter-App (weder `.wgt` noch `.tpk`) den Traffic von Netflix auf einem Consumer-Samsung-TV umleiten.
+- **Realistische Lösung für Netflix/alle Apps im Heimnetz:**
+  1. **GL.iNet-Reiserouter** (~30–60 €) mit derselben FRITZ!Box-WireGuard-`.conf` vor dem TV.
+  2. **Windows-Laptop** mit WireGuard + Adapter-Freigabe über Mobilen Hotspot / LAN.
+  3. **Externer Stick** (Fire TV / Google TV / Apple TV) mit offizieller WireGuard-App.
+
+## 9. Nächste Schritte für Claude (falls weitergebaut wird)
 1. Rückmeldung von Tarik einsammeln: Lässt sich `dist/WireGuardTV.wgt` mit Apps2Samsung (Partner-Signierung) installieren? Startet `wgtizen001.WGService`? Öffnet der QR-Code `companion.html` am Handy? Klappt der Handshake mit der echten FRITZ!Box und liefert `Heim-IP prüfen` Tariks Heim-IP?
 2. Bei Problemen auf Tizen 5 (Node 4.4.3): Fehlermeldung aus `badge`/`toast` bzw. `sdb dlog` prüfen (`wg.js`, `index.js`, `config.xml`).
 3. Bei Bedarf Performance/Komfort ausbauen: `daemon/` (Go) + `tizen-net/` (.NET `.tpk`) als Turbo-Variante oder ein `companion.html`-Kamerascanner für den FRITZ!Box-QR-Code.

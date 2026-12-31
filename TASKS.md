@@ -23,9 +23,14 @@
   - **`require.cache.hasOwnProperty`-Fix** für Node 18+/24 in `service/index.js`.
 - [x] Alle 6 E2E-Tests (`node scripts/test_e2e.js`) bestanden (ES5-Audit über 11 Skripte, RFC-Krypto + OpenSSL, Parser, QR V1–V4 RS=0, WireGuard+DNS+TCP+Proxy+SOCKS5+Auto-Disconnect+IPv6, ECDSA-Auto-Update inkl. Tamper-Abweisung & Hot-Reload).
 
-## Offen (Live-Test am echten Fernseher)
-- [ ] Einmalig **`dist/WireGuardTV.wgt` (v1.1.0)** via **Apps2Samsung** (Partner-Zertifikat!) installieren — ab dann kommen alle künftigen Code-Updates automatisch direkt von GitHub ohne PC.
-- [ ] Falls das TV-Netzwerk selbst keine IPv6-Route hat: prüfen (z. B. `tvHasIPv6` in `:8787/api/status`) — ggf. bei Vodafone kostenlose öffentliche IPv4/Dual-Stack schalten lassen oder Schwiegereltern-Router auf IPv6 prüfen
-- [ ] Echten WireGuard-Handshake zur FRITZ!Box + `Heim-IP prüfen` auf dem TV testen
-- [ ] Prüfen, ob `webapis.network.setProxyserverInfo` auf Consumer-Tizen 5 & neuer greift und ob Netflix den Proxy nutzt
-- [ ] Falls nötig: Performance/Throughput bei HD/4K-Streaming messen & `daemon/` (Go) / `tizen-net/` (.NET) nur bei Bedarf als schnellere Alternative nutzen
+## Abgeschlossener Live-Beweis am echten Samsung TV (31.12.2026)
+- [x] **`v1.1.2 (Build 4)` wurde automatisch ohne PC über GitHub (`tizen-updates`) auf dem TV installiert** (`fromUpdate: true`).
+- [x] **Echter WireGuard-Tunnel über IPv6 DS-Lite zur FRITZ!Box funktioniert live** (`state: "connected"`, `peerFamily: 6`, `tvHasIPv6: true`, Handshake OK, `lastError: ""`, `rxBytes: 1536`, `txBytes: 1216`).
+- [x] **Endgültiger Grund bewiesen, warum Netflix nicht durch den Tunnel läuft:**
+  - `webapis.network.setProxyserverInfo` und `getProxyserverInfo` liefern auf Consumer-Samsung-TVs den Fehler **`"signage apis not supported"`** (nur auf B2B/Hotel-/Signage-SSSP-Displays unterstützt).
+  - `proxyStats` blieb während laufendem Netflix-Film bei **`httpHits: 0, connectHits: 0, socksHits: 0, bytesRelayed: 0`**.
+- [x] **`v1.2.0 (Build 5)`** mit verzögerungsfreier GitHub-Commit-SHA-Update-Abfrage (0 s CDN-Cache) gebaut, signiert und auf `main` + `tizen-updates` veröffentlicht.
+
+## Fazit / Praktische Optionen
+- [ ] Optional `dist/WireGuardTV.wgt` (**v1.2.0**) per Apps2Samsung installieren (für 0-Sekunden-Updates ohne 5-Min.-CDN-Cache).
+- [ ] Für **Netflix / alle TV-Apps im Heimnetz** bei den Schwiegereltern: **GL.iNet-Reiserouter** (mit der FRITZ!Box-WireGuard-`.conf`), **Windows-Laptop-Hotspot-Freigabe** oder externer **Fire TV / Google TV / Apple TV Stick** (mit offizieller WireGuard-App).
