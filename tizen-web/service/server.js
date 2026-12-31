@@ -30,13 +30,35 @@ var socksProxyServer = null;
 var wgClient = null;
 var netstack = null;
 var proxyStats = proxyMod.createStats();
-var proxyDiag = { available: null, methodTried: "", before: null, after: null, error: "" };
+// Public freshness metadata, independent of pairing credentials or profile names.
+var trafficServiceEpoch = "";
+var trafficGeneration = 0;
+var proxyDiag = safeProxyDiag(null);
 var setupToken = "";
 var profiles = [];
 var activeId = "";
 var autoTimer = null;
 var proxyResetPending = false;
 var companionHtmlCache = "";
+
+// Older signed UIs post opaque Samsung readbacks and exception strings. Keep
+// the legacy response shape, but never retain data that could contain credentials.
+function safeProxyDiag(body) {
+  var d = { available: null, methodTried: "", before: null, after: null, error: "" };
+  if (!body) return d;
+  var results = ["tunnel-unavailable", "not-changed", "not-confirmed", "local-confirmed", "empty"];
+  if (results.indexOf(body.result) !== -1) return { result: body.result };
+  if (typeof body.available === "boolean") {
+    d.available = body.available;
+    d.methodTried = body.available ? "setProxyserverInfo" : "none";
+  }
+  if (body.error === "API missing" || body.error === "signage apis not supported") {
+    d.error = body.error;
+  } else if (body.error) {
+    d.error = "proxy-operation-failed";
+  }
+  return d;
+}
 
 function ensureDir(dir) {
   if (fs.existsSync(dir)) return;
@@ -76,8 +98,10 @@ function loadCompanionHtml() {
 }
 
 function detectLocalIP() {
-  var ifaces = os.networkInterfaces();
   var fallback = "127.0.0.1";
+  var ifaces;
+  // Restricted runtimes may deny enumeration; a status poll must not kill the service.
+  try { ifaces = os.networkInterfaces(); } catch (e) { return fallback; }
   for (var name in ifaces) {
     if (!ifaces.hasOwnProperty(name)) continue;
     var addrs = ifaces[name] || [];
@@ -196,6 +220,7 @@ function connectProfile(prof, cb) {
   proxyResetPending = false;
   netstack.reset();
   netstack.configure(cfg);
+  trafficGeneration += 1;
   activeId = prof.id;
   wgClient.connect(cfg, function (err) {
     if (err) {
@@ -343,6 +368,9 @@ function handleApiRequest(req, res) {
       peerFamily: st.peerFamily,
       tvHasIPv6: st.tvHasIPv6,
       lastError: st.lastError,
+      trafficServiceEpoch: trafficServiceEpoch,
+      trafficEpoch: trafficServiceEpoch + ":" + trafficGeneration,
+      trafficSampleMs: Math.floor(process.uptime() * 1000),
       rxBytes: st.rxBytes,
       txBytes: st.txBytes,
       handshake: st.handshake,
@@ -486,7 +514,11 @@ function handleApiRequest(req, res) {
   if (pathname === "/api/proxy-diag" && req.method === "POST") {
     if (!isAuthorized(req, parsed)) { sendJSON(res, 401, { error: "Nicht autorisiert" }); return; }
     readJsonBody(req, 4096, function (err, body) {
-      if (!err && body) proxyDiag = body;
+      if (err || !body || typeof body !== "object" || Array.isArray(body)) {
+        sendJSON(res, 400, { error: "Ungültige Proxy-Diagnose" });
+        return;
+      }
+      proxyDiag = safeProxyDiag(body);
       sendJSON(res, 200, { ok: true });
     });
     return;
@@ -508,10 +540,12 @@ function start(apiBridge, onReady) {
   started = true;
   bridge = apiBridge;
   dataDir = bridge.getDataDir();
+  trafficServiceEpoch = String(Date.now()) + "-" + String(trafficGeneration + 1);
+  trafficGeneration += 1;
   wgClient = new wgMod.WireGuardClient();
   netstack = new netstackMod.NetStack(wgClient);
   proxyStats = proxyMod.createStats();
-  proxyDiag = { available: null, methodTried: "", before: null, after: null, error: "" };
+  proxyDiag = safeProxyDiag(null);
   setupToken = c.randomBytes(6).toString("hex");
   profiles = [];
   activeId = "";

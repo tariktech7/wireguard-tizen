@@ -226,6 +226,8 @@ h1 {
   font-weight: 700;
 }
 
+#metricRx, #metricTx { font-size: 21px; font-variant-numeric: tabular-nums; }
+
 .actions {
   display: flex;
   margin-bottom: 18px;

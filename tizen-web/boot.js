@@ -8,6 +8,7 @@
   "use strict";
 
   var API_BASE = "http://127.0.0.1:8787";
+  var bootResponseHandled = false, packagedStarted = false;
 
   function loadScriptSrc(src, cb) {
     var s = document.createElement("script");
@@ -18,9 +19,17 @@
   }
 
   function loadPackaged() {
+    if (packagedStarted) return;
+    packagedStarted = true;
     loadScriptSrc("qrcode.js", function () {
       loadScriptSrc("app.js");
     });
+  }
+
+  function onBundleUnavailable() {
+    if (bootResponseHandled) return;
+    bootResponseHandled = true;
+    loadPackaged();
   }
 
   function loadUpdatedBundle(bundle) {
@@ -74,7 +83,8 @@
     xhr.open("GET", API_BASE + "/api/ui/bundle", true);
     xhr.timeout = 1200;
     xhr.onreadystatechange = function () {
-      if (xhr.readyState !== 4) return;
+      if (xhr.readyState !== 4 || bootResponseHandled) return;
+      bootResponseHandled = true;
       if (xhr.status === 200) {
         try {
           var data = JSON.parse(xhr.responseText || "{}");
@@ -86,10 +96,10 @@
       }
       loadPackaged();
     };
-    xhr.ontimeout = loadPackaged;
-    xhr.onerror = loadPackaged;
+    xhr.ontimeout = onBundleUnavailable;
+    xhr.onerror = onBundleUnavailable;
     xhr.send();
   } catch (e) {
-    loadPackaged();
+    onBundleUnavailable();
   }
 })();

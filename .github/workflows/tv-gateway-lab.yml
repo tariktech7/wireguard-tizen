@@ -1,0 +1,73 @@
+name: Isolated TV gateway simulation
+
+on:
+  push:
+    branches:
+      - fix/tv-vpn-scope
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tv-gateway-lab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  synthetic-gateway:
+    # Do not run on a self-hosted runner or on a real TV/router.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install networking tools from the Ubuntu package repositories
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install --no-install-recommends iproute2 wireguard-tools nftables util-linux
+
+      - name: Test direct, tunnel, and tunnel-loss paths in isolated namespaces
+        run: |
+          set -euo pipefail
+          # Exit 77 from preflight is explicitly a failing CI check, not a pass.
+          if sudo -- bash scripts/lab/tv-vpn-gateway.sh; then
+            echo "Passed: isolated Linux reference topology only, not Samsung TV/FRITZ!Box/Netflix." >> "$GITHUB_STEP_SUMMARY"
+          else
+            rc=$?
+            if [[ "$rc" == 77 ]]; then
+              echo "::error::Runner lacks required network-namespace/WireGuard capabilities. Test did NOT run."
+            fi
+            exit "$rc"
+          fi
+
+  app-regressions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run existing userspace VPN interoperability suite
+        run: node scripts/test_e2e.js
+
+      - name: Test proxy diagnostics, TV controls, telemetry and phone companion
+        run: |
+          node scripts/test_proxy_diag.js
+          node scripts/test_boot_single.js
+          node scripts/test_tv_routing.js
+          node scripts/test_traffic_counters.js
+          node scripts/test_traffic_display.js
+          node scripts/test_companion_refresh.js
+          python3 -B -m unittest discover -s scripts/tests
+
+      - name: Build and verify unsigned sideload package (not published)
+        run: |
+          python3 scripts/build_wgt.py
+          unzip -tq dist/WireGuardTV.wgt
+          echo "Unsigned WGT built and checked; no signing, OTA, or TV install." >> "$GITHUB_STEP_SUMMARY"

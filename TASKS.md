@@ -11,7 +11,7 @@
   - `tizen-web/service/proxy.js`: HTTP/HTTPS (`CONNECT`) Proxy (`127.0.0.1:8080`) und SOCKS5-Proxy (`127.0.0.1:1080`).
   - `tizen-web/service/index.js`: Tizen Web Service (`<tizen:service>`), QR-Setup- & Status-API (`0.0.0.0:8787`), Einmal-Token, Auto-Disconnect mit `proxyResetPending`.
   - `tizen-web/service/companion.html`: Mobile Handy-Setup-Webseite (`.conf`-Upload, Text-Paste, manuelle Felder, Profil-Liste, Trennen).
-  - `tizen-web/index.html`, `styles.css`, `app.js`, `qrcode.js`, `config.xml`: Tizen-5-kompatible 1080p-TV-UI (kein Flexbox-`gap`, ES5/`XMLHttpRequest`, Service-Auto-Start, Offline-QR-Code, Button „Netflix aktualisieren (Experimentell)“).
+  - `tizen-web/index.html`, `styles.css`, `app.js`, `qrcode.js`, `config.xml`: Tizen-5-kompatible 1080p-TV-UI (kein Flexbox-`gap`, ES5/`XMLHttpRequest`, Service-Auto-Start, Offline-QR-Code, damals Button „Netflix aktualisieren (Experimentell)“; im aktuellen Quellstand nur noch Routing-Hinweis).
 - [x] End-to-End-Testsuite [scripts/test_e2e.js](scripts/test_e2e.js) bestanden (ES5-Audit, RFC-Krypto-Vektoren inkl. OpenSSL-Gegentest, QR-Decode/Reed-Solomon=0 für V1–V4, vollständiger WireGuard-Handshake + DNS + Multi-Segment-TCP `>5 KB` + HTTP-Proxy + `CONNECT` + SOCKS5 + Auto-Disconnect).
 - [x] **`dist/WireGuardTV.wgt`** (39,5 KB, 13 Dateien, unsigniert, POSIX-Pfade) mit [scripts/build_wgt.py](scripts/build_wgt.py) gebaut und erfolgreich auf Tariks TV installiert (`install completed`).
 - [x] Live-Diagnose per TV-API (`:8787/api/status`) + DNS-Check abgeschlossen: Ursache für `getaddrinfo ENOTFOUND` war **DS-Lite / IPv6-only-FRITZ!Box** (nur `AAAA`-Eintrag, kein `A`-Record), während `wg.js` nur `family: 4` / `udp4` unterstützte.
@@ -33,4 +33,5 @@
 
 ## Fazit / Praktische Optionen
 - [ ] Optional `dist/WireGuardTV.wgt` (**v1.2.0**) per Apps2Samsung installieren (für 0-Sekunden-Updates ohne 5-Min.-CDN-Cache).
-- [ ] Für **Netflix / alle TV-Apps im Heimnetz** bei den Schwiegereltern: **GL.iNet-Reiserouter** (mit der FRITZ!Box-WireGuard-`.conf`), **Windows-Laptop-Hotspot-Freigabe** oder externer **Fire TV / Google TV / Apple TV Stick** (mit offizieller WireGuard-App).
+- [x] Falschen Netflix-Erfolg im Quellcode beseitigt: Der TV zeigt den Verbindungsweg und Proxy-Nutzdaten statt ungeschützt Netflix zu starten, ein bestehendes Profil neu zu aktivieren oder eine zeitgesteuerte Trennung auszulösen.
+- [ ] Für die native Netflix-App auf dem Consumer-TV den vollständigen TV-Datenpfad über ein **separates VPN-Gateway** einrichten und am Gateway messen ([Anleitung und Grenzen](docs/TV-WIDE-GATEWAY.md)).

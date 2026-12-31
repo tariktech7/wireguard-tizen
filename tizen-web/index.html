@@ -41,12 +41,12 @@
             <span id="metricHandshake" class="v">—</span>
           </div>
           <div class="metric">
-            <span class="k">Empfangen</span>
-            <span id="metricRx" class="v">0 KB</span>
+            <span class="k">WG-Transport · Empfang</span>
+            <span id="metricRx" class="v">—</span>
           </div>
           <div class="metric">
-            <span class="k">Gesendet</span>
-            <span id="metricTx" class="v">0 KB</span>
+            <span class="k">WG-Transport · Versand</span>
+            <span id="metricTx" class="v">—</span>
           </div>
           <div class="metric">
             <span class="k">Tunnel-IP</span>
@@ -56,21 +56,21 @@
 
         <div class="actions">
           <button id="btnToggle" class="btn primary focusable" data-focus>Verbinden</button>
-          <button id="btnCheckIp" class="btn focusable" data-focus>Heim-IP prüfen</button>
+          <button id="btnCheckIp" class="btn focusable" data-focus>Tunnel-IP prüfen</button>
         </div>
         <div class="actions">
-          <button id="btnNetflix" class="btn focusable" data-focus style="flex:1;">Netflix aktualisieren (Experimentell)</button>
+          <button id="btnNetflix" class="btn focusable" data-focus style="flex:1;">Netflix &amp; andere TV-Apps: Verbindungsweg</button>
         </div>
 
         <div class="proxy-box">
           <div class="proxy-row">
             <div>
-              <div class="proxy-title">System-Proxy setzen (Experimentell)</div>
+              <div class="proxy-title">Lokaler Proxy</div>
               <div id="proxyInfo" class="proxy-desc">
-                Leitet HTTP/HTTPS über <code>127.0.0.1:8080</code> (via <code>webapis.network</code>).
+                Kein geräteweites VPN. Nur Clients mit Proxy-Einstellung nutzen den lokalen Proxy.
               </div>
             </div>
-            <button id="btnProxy" class="btn small focusable" data-focus>Proxy setzen</button>
+            <button id="btnProxy" class="btn small focusable" data-focus>B2B-Proxy setzen</button>
           </div>
           <div class="proxy-meta">
             HTTP-Proxy: <code id="httpProxyAddr">127.0.0.1:8080</code> ·

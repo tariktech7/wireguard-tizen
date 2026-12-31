@@ -8,7 +8,7 @@
 ---
 
 ## 1. Status in einem Satz
-Die **vollständige, eigenständige `.wgt`-App liegt fertig paketiert unter [dist/WireGuardTV.wgt](dist/WireGuardTV.wgt) (39,5 KB, 13 Dateien)** und hat eine komplette **End-to-End-Testsuite gegen einen unabhängigen nativen Node.js/OpenSSL-WireGuard-Peer** bestanden. Offen ist nur noch der **echte Live-Test auf Tariks Samsung-TVs** (Sideloading via Apps2Samsung mit **Partner-Zertifikat**).
+Die eigenständige `.wgt` verbindet **ihren lokalen Dienst** per WireGuard mit der FRITZ!Box. Der dokumentierte TV-Test (Abschnitt 8) zeigt ausdrücklich **keine** Umleitung der nativen Netflix-App. Der aktuelle Quellstand ersetzt die frühere Netflix-Aktion durch einen Hinweis ohne Netzwerkeingriff; ein Quell-Push allein aktualisiert keine installierte App.
 
 ---
 
@@ -24,7 +24,7 @@ Die **vollständige, eigenständige `.wgt`-App liegt fertig paketiert unter [dis
 | Datei | Aufgabe |
 |---|---|
 | `config.xml` | Tizen-5.0-Manifest, `web.service`-Feature, `<tizen:service>` (`wgtizen001.WGService`), Privileges `internet`, `network.public`, `tv.inputdevice`, `application.launch` |
-| `index.html`, `styles.css`, `app.js` | 1080p-Wohnzimmer-UI (ohne Flexbox-`gap` für Chromium 63!), D-Pad-Steuerung, `XMLHttpRequest`, Service-Auto-Start (`launchAppControl` + `launch`-Fallback), Proxy-Toggle (`webapis.network.setProxyserverInfo`), Auto-Reset bei `proxyResetPending`, Button **„Netflix aktualisieren (Experimentell)“** |
+| `index.html`, `styles.css`, `app.js` | 1080p-Wohnzimmer-UI (ohne Flexbox-`gap` für Chromium 63!), D-Pad-Steuerung, `XMLHttpRequest`, Service-Auto-Start (`launchAppControl` + `launch`-Fallback), Proxy-Toggle (`webapis.network.setProxyserverInfo`), Auto-Reset bei `proxyResetPending`, Hinweis **„Netflix & andere TV-Apps: Verbindungsweg“** (keine App- oder Netzwerkänderung) |
 | `qrcode.js` | Offline-QR-Code-Generator (ES5, Byte-Mode, ECC-L, Version 1–6) |
 | `service/crypto.js` | Pure-JS X25519 (RFC 7748), BLAKE2s (RFC 7693), ChaCha20-Poly1305 & XChaCha20-Poly1305 (RFC 8439), `tai64nNow()` (exakt in 32-Bit-Hälften, kein >2^53 Precision Loss!) |
 | `service/config.js` | FRITZ!Box-`.conf`-Parser (`fritz.box` in `DNS=` wird sauber ignoriert) |
@@ -52,11 +52,13 @@ Alle 5 Prüfungen liefen grün (`exit 0`):
 2. **Echte FRITZ!Box / Tizen-5-Node-Quirks:**
    - Auf Tizen 5 Node 4.4.3 testen, ob `dgram.createSocket("udp4")`, `http.createServer` auf `0.0.0.0:8787` und `dns.lookup(host, { family: 4 })` problemlos laufen.
    - Falls `resolveDataDir()` keinen schreibbaren Pfad findet oder die App im Hintergrund pausiert wird, `onStop`/Tizen-Logs prüfen.
-   - Reines JS-X25519/ChaCha20-Poly1305 ist ideal für Setup, DNS, Web/API & Netflix-Check-in; für dauerhaftes 4K-Streaming über WireGuard wäre der Go-Daemon (`daemon/`) deutlich schneller.
-3. **Netflix / System-Proxy (wichtigste offene Wahrheit):**
-   - Tizen erlaubt kein `/dev/net/tun` und kein Android-`VpnService`.
-   - `webapis.network.setProxyserverInfo` (auf Consumer-Tizen ungarantiert) wird von nativen Apps wie Netflix oft ignoriert. Außerdem öffnet `tizen.application.launch("org.tizen.netflix-app")` Netflix sichtbar im Vordergrund (kein unsichtbarer Hintergrund-Start), und unsere App kann Netflix' interne Heimnetz-Prüfung nicht auslesen.
-   - **Wenn Netflix auf dem TV trotz laufendem Tunnel nicht über die Heim-IP geht:** ein kleiner **GL.iNet-Reiserouter** mit der FRITZ!Box-WireGuard-`.conf` vor dem TV ist der einzige Weg, der garantiert *jedes* Paket jeder TV-App durch Tariks Heimnetz schickt.
+   - Die Nutzdatenrate des lokalen Proxys ist keine Aussage darüber, welche externen Apps ihn verwenden. Auch ein schnellerer Dienst ändert die TV-Routen nicht.
+3. **Netflix / System-Proxy:**
+   - Diese App betreibt einen eigenen Netzwerkstack und lokale Proxys, keine VPN-Schnittstelle für den Fernseher. Die Ausgabe von „Tunnel-IP prüfen“ gilt nur für den Dienst.
+   - Samsung dokumentiert [`getProxyserverInfo` und `setProxyserverInfo`](https://developer.samsung.com/smarttv/develop/api-references/samsung-product-api-references/network-api.html?device=signage) für B2B-Geräte (seit 6.5). Eine erfolgreiche Rückmeldung auf einem unterstützten Gerät konfiguriert nur einen HTTP-Proxy und belegt weder Netflix-Traffic noch die Umleitung sämtlicher Apps/Protokolle.
+   - Der Netflix-Hinweis aktiviert kein Profil, startet Netflix nicht und setzt keinen 90-Sekunden-Timer. Im TV-Menü bleiben die RX/TX-Zähler dem **App-Tunnel** zugeordnet; „Proxy-Nutzdaten“ zählt weitergeleitete Bytes über alle lokalen Proxy-Clients. Es gibt keine Zuordnung zu einer bestimmten App.
+   - TV-Status: im Vordergrund ein Statusabruf pro Sekunde, höchstens eine offene Statusanfrage; keine Abfrage bei versteckter Oberfläche. Die Transportzähler (RX/TX seit Verbindungsstart) und die Proxy-Nutzdaten (Summe beider Richtungen seit Dienststart) liegen auf unterschiedlichen Ebenen und dürfen **nicht addiert** werden. Proxy-Zähler messen weitergereichte Daten, keine Wiedergabebestätigung und keine Gerätebilanz.
+   - Anzeige in B/KiB/MiB/GiB; Durchsatz in B/s bzw. KiB/s usw. aus zwei gültigen Messungen und der tatsächlichen Zeitspanne. Nach Neustart, Verbindungswechsel oder Messlücke ist keine Rate belegt (`—`); ältere Dienste ohne Zählergeneration liefern nur Summen. Erst zwei unveränderte gültige Messungen ergeben `0 B/s`.
 4. **Sicherheit:**
    - `withCORS` nutzt aktuell `*` (wegen `file://`-Origin der TV-WebView); `profiles.json` speichert `rawConf` mit `0600` lokal am TV.
    - Im Test-Suite-Output erschien eine harmlose Node-22+-Deprecation-Warnung für `url.parse()` — beabsichtigt, da `url.parse()` in Tizen 5 Node 4.4.3 nötig ist (dort gibt es kein `WHATWG URL`).
@@ -94,14 +96,27 @@ Alle 5 Prüfungen liefen grün (`exit 0`):
     - `proxyDiag.before`: **`"ERR: signage apis not supported"`**
     - `proxyDiag.error`: **`"signage apis not supported"`**
     - `proxyStats`: **`httpHits: 0, connectHits: 0, socksHits: 0, bytesRelayed: 0`**
-  - Das beweist schwarz auf weiß: **`webapis.network.setProxyserverInfo` / `getProxyserverInfo` sind auf Consumer-Samsung-TVs gesperrt (nur Signage/B2B-Displays).** Zusammen mit fehlendem `/dev/net/tun` und fehlendem `VpnService` kann **keine** Tizen-Drittanbieter-App (weder `.wgt` noch `.tpk`) den Traffic von Netflix auf einem Consumer-Samsung-TV umleiten.
-- **Realistische Lösung für Netflix/alle Apps im Heimnetz:**
-  1. **GL.iNet-Reiserouter** (~30–60 €) mit derselben FRITZ!Box-WireGuard-`.conf` vor dem TV.
-  2. **Windows-Laptop** mit WireGuard + Adapter-Freigabe über Mobilen Hotspot / LAN.
-  3. **Externer Stick** (Fire TV / Google TV / Apple TV) mit offizieller WireGuard-App.
+  - Auf diesem Gerät konnte der Dienst den TV-Systemproxy nicht konfigurieren; während der Wiedergabe erreichte keine Verbindung seinen Proxy. Die wenigen Tunnel-KB sind kein Beleg für übertragenes Video. Dieses Ergebnis ist ein früherer Test im Projekt, kein Gerätetest des neuen Quellstands.
+
+### Wenn die native Netflix-App des TVs durch das Heimnetz soll
+
+**[Einrichtung und Test eines VPN-Gateways für den ganzen TV](docs/TV-WIDE-GATEWAY.md)**
+
+**Bereits zu Hause?** Ist der TV bereits am LAN/WLAN derselben FRITZ!Box, nutzt er diesen Internetanschluss normalerweise schon ohne Tunnel. Gleiche öffentliche IPv4-Adressen im TV-Browser und in der App können dann auch ohne gemeinsame VPN-Route entstehen. Um einen Zugang von unterwegs zu prüfen, muss der Test-Gateway einen wirklich anderen Internetzugang verwenden.
+
+1. **WireGuard vor den Fernseher setzen:** einen kompatiblen Router/Gateway am Standort des TVs als WireGuard-Client mit dem Heimnetz verbinden. Dafür ein **eigenes Peer-Profil** verwenden, nicht dasselbe Profil gleichzeitig auf Router und TV-App betreiben. Der Gateway muss den Endpoint der FRITZ!Box erreichen können (bei einem ausschließlich über IPv6 erreichbaren Endpoint auch am Gaststandort IPv6).
+2. **Den TV über diesen Gateway verbinden** (dessen WLAN/LAN, nicht parallel das bisherige WLAN). Auf dem Gateway die **Internet-Standardroute des TVs** durch WireGuard führen; eine Route nur zum Heim-LAN reicht nicht. IPv6 und DNS ebenfalls durch den gewünschten Pfad leiten oder einen unbeabsichtigten direkten Ausweichpfad für diesen TV sperren. Das ist eine Einstellung des Gateways, keine Einstellung dieser App.
+3. **Mit ausgeschaltetem App-Tunnel prüfen:** öffentliche IP im TV-Browser mit dem gedachten Heim-Ausgang vergleichen. Dann andere Transfers am Test-Gateway pausieren, ein Video auf dem TV abspielen und auf dem **Gateway** die übertragenen TV-/Peer-Bytes vergleichen. Ein Router-Tunnel muss auch funktionieren, wenn diese App geschlossen ist; deren Zähler dürfen dabei null bleiben. Der IP-Check allein beweist weder Netflix-Verkehr noch eine Änderung des Netflix-Kontostatus.
+
+### Kurzer Test auf einem zweiten Fernseher (Review-Build)
+
+1. Nur auf einem für private Tests eingerichteten Gerät installieren. Der Review-Branch enthält Quellcode, keinen veröffentlichten OTA-Build. Das Prüf-WGT ist **unsigniert**; für die Installation die übliche eigene gültige Tizen-Signierung verwenden. Die stabile Versionsnummer bleibt zunächst unverändert. **Erkennungsmerkmal** der neuen UI ist „Netflix & andere TV-Apps: Verbindungsweg“. Falls noch „Netflix aktualisieren“ erscheint, wird nicht diese UI ausgeführt. Eine bestehende Installation mit gespeicherten Profilen nicht zur Fehlersuche löschen.
+2. Den Hinweis per Fernbedienung öffnen; das geht auch ohne importiertes Profil. Er liest die B2B-Proxy-Fähigkeit, startet aber weder einen Tunnel noch Netflix und verändert keine TV-Einstellung. **Nicht unterstützt** bedeutet fehlende Schnittstelle oder bekannte Plattformabsage. **Nicht prüfbar** ist keine Bestätigung. Auch **lesbar** ist nur eine Aussage über die API.
+3. Nur auf einem geeigneten B2B-Testgerät: erst App-Tunnel verbinden und die Tunnel-IP prüfen. „B2B-Proxy setzen“ ist ein **separater, schreibender** Schritt und ändert nur eine als leer erkannte Konfiguration. Der Test darf eine vorhandene oder unbekannte Proxy-Einstellung nicht überschreiben. Ein bestätigter lokaler Proxy gilt ausschließlich für Clients, die diesen Proxy nutzen. Nach dem Test den eigenen Proxy zurücksetzen. Falls das nicht bestätigt wird, TV-Netzwerkeinstellungen kontrollieren.
+4. App-Tunnel-RX/TX und die separaten Proxy-Nutzdaten vergleichen. Der frühere Test mit null Proxy-Nutzdaten war **kein** Netflix-Video im Tunnel. Für einen Gerätetest ohne diese B2B-Schnittstelle gilt die [Gateway-Anleitung](docs/TV-WIDE-GATEWAY.md).
 
 ## 9. Nächste Schritte für Claude (falls weitergebaut wird)
 1. Rückmeldung von Tarik einsammeln: Lässt sich `dist/WireGuardTV.wgt` mit Apps2Samsung (Partner-Signierung) installieren? Startet `wgtizen001.WGService`? Öffnet der QR-Code `companion.html` am Handy? Klappt der Handshake mit der echten FRITZ!Box und liefert `Heim-IP prüfen` Tariks Heim-IP?
 2. Bei Problemen auf Tizen 5 (Node 4.4.3): Fehlermeldung aus `badge`/`toast` bzw. `sdb dlog` prüfen (`wg.js`, `index.js`, `config.xml`).
 3. Bei Bedarf Performance/Komfort ausbauen: `daemon/` (Go) + `tizen-net/` (.NET `.tpk`) als Turbo-Variante oder ein `companion.html`-Kamerascanner für den FRITZ!Box-QR-Code.
-4. Nach Änderungen immer `node scripts/test_e2e.js` und `python scripts/build_wgt.py` neu ausführen.
+4. Nach Änderungen die UI-Regressionsprüfung (`node scripts/test_tv_routing.js`), die Diagnoseprüfung (`node scripts/test_proxy_diag.js`), die Integrationstests (`node scripts/test_e2e.js`) und den Paketbau (`python3 scripts/build_wgt.py`) ausführen. Die UI-Prüfung mit simulierten TV-APIs ersetzt keinen Test auf einem realen Fernseher.

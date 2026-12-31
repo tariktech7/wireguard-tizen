@@ -2,6 +2,7 @@
 <html lang="de">
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>WireGuard TV Setup</title>
   <style>
@@ -186,6 +187,13 @@
       </div>
     </div>
 
+    <section class="card" aria-label="Gemessener Datenverkehr">
+      <strong>Datenverkehr der TV-App</strong>
+      <p class="hint" id="wireStats">Tunnel: keine Messung</p>
+      <p class="hint" id="relayStats">Lokaler Proxy: keine Messung</p>
+      <p class="hint">Kein Zähler für den gesamten Fernseher. Die Zahlen werden nicht addiert.</p>
+    </section>
+
     <div class="tabs">
       <button id="tabConf" class="tab active" type="button">.conf / Text</button>
       <button id="tabManual" class="tab" type="button">Manuell eingeben</button>
@@ -289,6 +297,8 @@ PersistentKeepalive = 25"></textarea>
       }
 
       var statusDot = document.getElementById("statusDot");
+      var wireStats = document.getElementById("wireStats");
+      var relayStats = document.getElementById("relayStats");
       var statusText = document.getElementById("statusText");
       var tabConf = document.getElementById("tabConf");
       var tabManual = document.getElementById("tabManual");
@@ -304,6 +314,9 @@ PersistentKeepalive = 25"></textarea>
       var msg = document.getElementById("msg");
       var profilesMini = document.getElementById("profilesMini");
       var activeMode = "conf";
+      var statusBusy = false, profilesBusy = false;
+      var viewEpoch = 0, statusTimer = null;
+      var profilesKey = null, profilesDueAt = 0, wantedProfilesKey = null;
 
       function showMsg(kind, text) {
         msg.className = "msg " + kind;
@@ -327,15 +340,25 @@ PersistentKeepalive = 25"></textarea>
         xhr.open(method, path, true);
         xhr.setRequestHeader("Content-Type", "application/json");
         if (token) xhr.setRequestHeader("X-Setup-Token", token);
+        var finished = false;
+        function finish(err, data) {
+          if (finished) return;
+          finished = true;
+          cb(err, data);
+        }
+        // Reads need a finite lifetime; do not time out or repeat writes here.
+        if (method === "GET") xhr.timeout = 4000;
         xhr.onreadystatechange = function () {
           if (xhr.readyState !== 4) return;
-          var data = null;
-          try { data = JSON.parse(xhr.responseText || "{}"); } catch (e) { data = {}; }
-          if (xhr.status >= 200 && xhr.status < 300) cb(null, data);
-          else cb(new Error(data.error || ("HTTP " + xhr.status)), data);
+          var data;
+          try { data = JSON.parse(xhr.responseText); }
+          catch (e) { finish(new Error("Keine gültige Antwort vom Fernseher.")); return; }
+          if (xhr.status >= 200 && xhr.status < 300 && data && typeof data === "object") finish(null, data);
+          else finish(new Error((data && data.error) || ("HTTP " + xhr.status)), data);
         };
-        xhr.onerror = function () { cb(new Error("Fernseher nicht erreichbar.")); };
-        xhr.send(body ? JSON.stringify(body) : null);
+        xhr.onerror = xhr.ontimeout = xhr.onabort = function () { finish(new Error("Fernseher nicht erreichbar.")); };
+        try { xhr.send(body ? JSON.stringify(body) : null); }
+        catch (e) { finish(new Error("Fernseher nicht erreichbar.")); }
       }
 
       function switchMode(mode) {
@@ -413,39 +436,70 @@ PersistentKeepalive = 25"></textarea>
         return out;
       }
 
+      function byteText(n) {
+        if (typeof n !== "number" || !isFinite(n) || n < 0 || n > 9007199254740991 || Math.floor(n) !== n) return "keine Messung";
+        var units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"], unit = 0;
+        while (n >= 1024 && unit < units.length - 1) { n /= 1024; unit++; }
+        return (unit ? n.toFixed(1).replace(".", ",") : String(n)) + " " + units[unit];
+      }
+
+      function clearSample() {
+        wireStats.textContent = "Tunnel: keine aktuelle Messung";
+        relayStats.textContent = "Lokaler Proxy: keine aktuelle Messung";
+      }
+
       function loadStatus() {
+        if (document.hidden || statusBusy) return;
+        var epoch = viewEpoch;
+        statusBusy = true;
         xhrJSON("GET", "/api/status", null, function (err, data) {
-          if (err) {
+          statusBusy = false;
+          if (epoch !== viewEpoch || document.hidden) { if (!document.hidden) loadStatus(); return; }
+          if (err || !data || ["connected", "connecting", "disconnected", "error"].indexOf(data.state) < 0) {
             statusDot.className = "dot err";
-            statusText.textContent = "Fernseher nicht erreichbar";
+            statusText.textContent = "TV-Status nicht verfügbar";
+            disconnectBtn.className = "secondary hidden";
+            clearSample();
             return;
           }
+          wireStats.textContent = "App-Tunnel (Transportdaten der Sitzung): empfangen " + byteText(data.rxBytes) + " · gesendet " + byteText(data.txBytes);
+          relayStats.textContent = "Lokaler Proxy seit Dienststart (beide Richtungen): " + byteText(data.proxyStats && data.proxyStats.bytesRelayed);
           var vTag = data.version ? (" · v" + data.version) : "";
           if (data.state === "connected") {
             statusDot.className = "dot ok";
-            statusText.textContent = "Verbunden mit " + (data.endpoint || "FRITZ!Box") + vTag;
+            statusText.textContent = "App-Tunnel verbunden" + vTag;
             disconnectBtn.className = "secondary";
           } else if (data.state === "connecting") {
             statusDot.className = "dot";
-            statusText.textContent = "Handshake läuft (" + (data.endpoint || "…") + ")…" + vTag;
+            statusText.textContent = "App-Tunnel: Handshake läuft…" + vTag;
             disconnectBtn.className = "secondary";
           } else if (data.state === "error") {
             statusDot.className = "dot err";
-            statusText.textContent = "Fehler: " + (data.lastError || "unbekannt");
+            statusText.textContent = "App-Tunnel meldet einen Fehler" + vTag;
             disconnectBtn.className = "secondary hidden";
           } else {
             statusDot.className = "dot";
-            statusText.textContent = "TV bereit · " + (data.profileCount || 0) + " Profil(e)" + vTag;
+            statusText.textContent = "App-Tunnel getrennt" + vTag;
             disconnectBtn.className = "secondary hidden";
           }
-          loadProfiles(data.activeId || "");
+          var activeId = data.activeId || "";
+          wantedProfilesKey = JSON.stringify([activeId, data.profileCount]);
+          if (wantedProfilesKey !== profilesKey || Date.now() >= profilesDueAt)
+            loadProfiles(activeId, wantedProfilesKey);
         });
       }
 
-      function loadProfiles(activeId) {
+      function loadProfiles(activeId, key) {
+        if (profilesBusy || document.hidden) return;
+        profilesBusy = true;
+        var epoch = viewEpoch;
         xhrJSON("GET", "/api/profiles", null, function (err, data) {
-          if (err) return;
-          var list = data.profiles || [];
+          profilesBusy = false;
+          if (epoch !== viewEpoch || document.hidden || key !== wantedProfilesKey) return;
+          if (err || !data || !Array.isArray(data.profiles)) return;
+          profilesKey = key;
+          profilesDueAt = Date.now() + 15000;
+          var list = data.profiles;
           profilesMini.innerHTML = "";
           if (!list.length) {
             var empty = document.createElement("div");
@@ -523,6 +577,7 @@ PersistentKeepalive = 25"></textarea>
             showMsg("err", err.message);
             return;
           }
+          profilesKey = null;
           if (data.warning) showMsg("warn", data.warning);
           else showMsg("ok", "Fertig! Profil „" + data.profile.name + "“ wurde an den Fernseher gesendet.");
           loadStatus();
@@ -537,8 +592,21 @@ PersistentKeepalive = 25"></textarea>
         });
       });
 
-      loadStatus();
-      setInterval(loadStatus, 4000);
+      function visibilityChanged() {
+        viewEpoch++;
+        if (statusTimer !== null) clearInterval(statusTimer);
+        statusTimer = null;
+        clearSample();
+        statusDot.className = "dot";
+        disconnectBtn.className = "secondary hidden";
+        statusText.textContent = document.hidden ? "Aktualisierung pausiert" : "TV-Status wird geladen…";
+        if (!document.hidden) {
+          loadStatus();
+          statusTimer = setInterval(loadStatus, 1000);
+        }
+      }
+      document.addEventListener("visibilitychange", visibilityChanged);
+      visibilityChanged();
     })();
   </script>
 </body>

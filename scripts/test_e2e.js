@@ -584,6 +584,8 @@ async function testEndToEndWireGuardTunnel() {
   try {
     const st0 = (await httpRequest("GET", "http://127.0.0.1:18787/api/status")).json();
     assert.strictEqual(st0.state, "disconnected");
+    assert(st0.trafficServiceEpoch && st0.trafficEpoch, "status marks both counter lifetimes");
+    assert.strictEqual(st0.proxyStats.bytesRelayed, 0);
     assert(st0.setupUrl.includes("/setup?token=" + st0.setupToken));
 
     const setupHtml = await httpRequest("GET", `http://127.0.0.1:18787/setup?token=${st0.setupToken}`);
@@ -658,6 +660,12 @@ async function testEndToEndWireGuardTunnel() {
     const stAfter = (await httpRequest("GET", "http://127.0.0.1:18787/api/status")).json();
     assert.strictEqual(stAfter.state, "disconnected");
     assert.strictEqual(stAfter.proxyResetPending, true);
+    assert.strictEqual(stAfter.trafficServiceEpoch, st0.trafficServiceEpoch, "proxy lifetime spans VPN activation");
+    assert.notStrictEqual(stAfter.trafficEpoch, st0.trafficEpoch, "new VPN activation has an independent baseline");
+    assert(stAfter.trafficSampleMs > st0.trafficSampleMs, "monotonic status sample progressed");
+    assert(stAfter.rxBytes > 0 && stAfter.txBytes > 0, "real userspace tunnel counted both directions");
+    assert(stAfter.proxyStats.bytesUp > 0 && stAfter.proxyStats.bytesDown >= Buffer.byteLength(connectBody));
+    assert.strictEqual(stAfter.proxyStats.bytesRelayed, stAfter.proxyStats.bytesUp + stAfter.proxyStats.bytesDown);
 
     await httpRequest("POST", "http://127.0.0.1:18787/api/proxy-reset-ack", {}, {});
     const stAck = (await httpRequest("GET", "http://127.0.0.1:18787/api/status")).json();

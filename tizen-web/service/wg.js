@@ -422,18 +422,23 @@ WireGuardClient.prototype.sendPacket = function (ipPacket) {
 
   var ct = c.aeadSeal(sess.sendKey, c.makeWGNonce(nonceVal), padded, EMPTY_BUF);
   var pkt = c.bufConcat([header, ct]);
-  this.txBytes += pkt.length;
-  this.sendRaw(pkt);
-  return true;
+  // Count an accepted transport datagram only, not a failed UDP send or handshake.
+  return this.sendRaw(pkt, true);
 };
 
-WireGuardClient.prototype.sendRaw = function (packet) {
-  if (!this.socket || !this.peerIp) return;
+WireGuardClient.prototype.sendRaw = function (packet, countTransport) {
+  if (!this.socket || !this.peerIp) return false;
+  var socket = this.socket;
   var self = this;
   this.lastTxTime = Date.now();
   try {
-    this.socket.send(packet, 0, packet.length, this.peerPort, this.peerIp, function (err) {
-      if (!err) return;
+    socket.send(packet, 0, packet.length, this.peerPort, this.peerIp, function (err) {
+      // A completion from an old socket must not count in a new connection.
+      if (self.socket !== socket) return;
+      if (!err) {
+        if (countTransport) self.txBytes += packet.length;
+        return;
+      }
       if (self.peerFamily === 6 && (err.code === "ENETUNREACH" || err.code === "EHOSTUNREACH" || err.code === "EADDRNOTAVAIL")) {
         self.lastError = "FRITZ!Box ist nur per IPv6 erreichbar (DS-Lite), aber dieses TV-Netzwerk hat keine IPv6-Route.";
         self.state = "error";
@@ -442,8 +447,10 @@ WireGuardClient.prototype.sendRaw = function (packet) {
         self.lastError = "UDP-Senden fehlgeschlagen: " + err.message;
       }
     });
+    return true;
   } catch (e) {
     this.lastError = e.message;
+    return false;
   }
 };
 

@@ -1,6 +1,13 @@
 (function () {
   "use strict";
 
+  // Legacy packaged boot can inject app.js twice on XHR error + readyState 4.
+  // Never start a second poller or bind remote buttons twice on one document.
+  if (window.__wgTvRoutingUiReady) {
+    if (window.wgTvBoot && typeof window.wgTvBoot.ready === "function") window.wgTvBoot.ready();
+    return;
+  }
+
   var API_BASE = "http://127.0.0.1:8787";
   var SERVICE_APP_ID = "wgtizen001.WGService";
 
@@ -12,7 +19,14 @@
     setupToken: "—",
     httpProxy: "127.0.0.1:8080",
     socksProxy: "127.0.0.1:1080",
-    proxyApplied: false,
+    ownedProxyAddr: "",
+    proxyNote: "Nur Apps mit Proxy-Einstellung können den lokalen Proxy nutzen.",
+    relayBytes: null,
+    relayRate: null,
+    routeHelpOpen: false,
+    resetAckBusy: false,
+    resetNeedsManual: false,
+    ipCheckId: 0,
     profiles: [],
     serviceLaunchTried: false,
     updateAvailable: null,
@@ -49,12 +63,59 @@
     el.toast.textContent = msg;
   }
 
-  function formatBytes(n) {
-    var v = Number(n || 0);
-    if (v < 1024) return v + " B";
-    if (v < 1024 * 1024) return (v / 1024).toFixed(1) + " KB";
-    if (v < 1024 * 1024 * 1024) return (v / (1024 * 1024)).toFixed(2) + " MB";
-    return (v / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+  var lastSample = null;
+  var statusBusy = false, profileBusy = false, pollGeneration = 0;
+  var lastProfilePoll = null, lastProfileCount = null;
+
+  function nowMs() {
+    return window.performance && typeof window.performance.now === "function"
+      ? window.performance.now() : Date.now();
+  }
+
+  function count(n) {
+    return typeof n === "number" && isFinite(n) && n >= 0 &&
+      n <= 9007199254740991 && Math.floor(n) === n ? n : null;
+  }
+
+  function formatBytes(v) {
+    if (typeof v !== "number" || !isFinite(v) || v < 0) return "—";
+    var units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    var unit = 0;
+    while (v >= 1024 && unit < units.length - 1) { v /= 1024; unit++; }
+    return v.toFixed(unit > 1 ? 2 : (unit || (v !== Math.floor(v) ? 1 : 0))) + " " + units[unit];
+  }
+
+  function rateText(value) { return value === null ? "—" : formatBytes(value) + "/s"; }
+
+  function trafficSample(d) {
+    var connected = d.state === "connected";
+    var serviceTime = count(d.trafficSampleMs), localTime = nowMs();
+    var sample = {
+      connected: connected, profile: d.activeId || "", epoch: d.trafficEpoch || "",
+      service: d.trafficServiceEpoch || "", clock: serviceTime !== null ? "service" : "local",
+      t: serviceTime !== null ? serviceTime : localTime, local: localTime,
+      rx: connected ? count(d.rxBytes) : null, tx: connected ? count(d.txBytes) : null,
+      relay: d.proxyStats ? count(d.proxyStats.bytesRelayed) : null
+    };
+    var p = lastSample;
+    var dt = p ? sample.t - p.t : 0, wall = p ? localTime - p.local : 0;
+    var fresh = p && sample.clock === p.clock && dt > 0 && dt <= 4000 &&
+      wall >= 0 && wall <= 4000;
+    function rate(key, same) {
+      if (!fresh || !same || sample[key] === null || p[key] === null || sample[key] < p[key]) return null;
+      return (sample[key] - p[key]) * 1000 / dt;
+    }
+    // An older installed service has no generation IDs. Its totals are still
+    // useful, but a reconnect to the same profile or a service restart can
+    // otherwise create believable but wrong rates.
+    var sameTunnel = connected && p && p.connected && sample.epoch && sample.epoch === p.epoch &&
+      sample.profile === p.profile && !(p.rx !== null && sample.rx !== null && sample.rx < p.rx) &&
+      !(p.tx !== null && sample.tx !== null && sample.tx < p.tx);
+    el.rx.textContent = sample.rx === null ? "—" : formatBytes(sample.rx) + " · " + rateText(rate("rx", sameTunnel));
+    el.tx.textContent = sample.tx === null ? "—" : formatBytes(sample.tx) + " · " + rateText(rate("tx", sameTunnel));
+    state.relayBytes = sample.relay;
+    state.relayRate = rate("relay", p && sample.service && sample.service === p.service);
+    lastSample = sample;
   }
 
   function formatHandshake(unixSec) {
@@ -66,23 +127,28 @@
   }
 
   function xhrJSON(method, path, body, cb) {
-    var xhr = new XMLHttpRequest();
+    var xhr = new XMLHttpRequest(), done = false;
+    function finish(err, data) {
+      if (done) return;
+      done = true;
+      cb(err, data);
+    }
     xhr.open(method, API_BASE + path, true);
-    xhr.timeout = 15000;
+    xhr.timeout = path === "/api/status" ? 3000 : 15000;
     xhr.setRequestHeader("Content-Type", "application/json");
     xhr.onreadystatechange = function () {
       if (xhr.readyState !== 4) return;
       if (xhr.status === 0) {
-        cb(new Error("Dienst nicht erreichbar"));
+        finish(new Error("Dienst nicht erreichbar"));
         return;
       }
       var data = {};
-      try { data = JSON.parse(xhr.responseText || "{}"); } catch (e) { data = {}; }
-      if (xhr.status >= 200 && xhr.status < 300) cb(null, data);
-      else cb(new Error(data.error || ("HTTP " + xhr.status)), data);
+      try { data = JSON.parse(xhr.responseText || "{}"); } catch (e) { finish(new Error("Ungültige Dienstantwort")); return; }
+      if (xhr.status >= 200 && xhr.status < 300) finish(null, data);
+      else finish(new Error(data.error || ("HTTP " + xhr.status)), data);
     };
-    xhr.ontimeout = function () { cb(new Error("Zeitüberschreitung")); };
-    xhr.onerror = function () { cb(new Error("Dienst nicht erreichbar")); };
+    xhr.ontimeout = function () { finish(new Error("Zeitüberschreitung")); };
+    xhr.onerror = function () { finish(new Error("Dienst nicht erreichbar")); };
     xhr.send(body ? JSON.stringify(body) : null);
   }
 
@@ -163,13 +229,17 @@
 
     el.ring.className = "status-ring " + state.vpnState;
     if (state.vpnState === "connected") {
-      el.label.textContent = "Verbunden";
+      el.label.textContent = "App-Tunnel verbunden";
       el.btnToggle.textContent = "Trennen";
       el.btnToggle.className = "btn danger focusable";
     } else if (state.vpnState === "connecting") {
-      el.label.textContent = "Verbindet…";
+      el.label.textContent = "App-Tunnel verbindet…";
       el.btnToggle.textContent = "Trennen";
       el.btnToggle.className = "btn danger focusable";
+    } else if (state.vpnState === "unknown") {
+      el.label.textContent = "Status unbekannt";
+      el.btnToggle.textContent = "Dienst starten";
+      el.btnToggle.className = "btn primary focusable";
     } else if (state.vpnState === "error") {
       el.label.textContent = "Fehler";
       el.btnToggle.textContent = "Erneut verbinden";
@@ -182,7 +252,14 @@
 
     el.httpProxyAddr.textContent = state.httpProxy;
     el.socksProxyAddr.textContent = state.socksProxy;
-    el.btnProxy.textContent = state.proxyApplied ? "Proxy zurücksetzen" : "Proxy setzen";
+    el.btnProxy.textContent = state.ownedProxyAddr ? "Proxy zurücksetzen" : "B2B-Proxy setzen";
+    // Existing signed UI updates run inside the installed widget's original HTML.
+    el.btnNetflix.textContent = "Netflix & andere TV-Apps: Verbindungsweg";
+    el.btnCheckIp.textContent = "Tunnel-IP prüfen";
+    var stats = state.relayBytes === null ? "keine Messung" : formatBytes(state.relayBytes) + " · " + rateText(state.relayRate);
+    el.proxyInfo.textContent = (state.routeHelpOpen
+      ? "Für die Netflix-App auf diesem TV: VPN am Router vor dem TV einrichten. "
+      : "Kein geräteweites VPN. ") + state.proxyNote + " Proxy-Nutzdaten (alle Clients): " + stats + " (seit Dienststart).";
 
     // Keep current focus outline intact after class updates
     if (currentFocused && currentFocused.classList) {
@@ -244,66 +321,134 @@
     }
   }
 
-  function clearSystemProxy(cb) {
-    var netApi = window.webapis && window.webapis.network;
-    if (netApi && typeof netApi.setProxyserverInfo === "function") {
-      try { netApi.setProxyserverInfo("", "", "", ""); } catch (e) {}
+  // Samsung documents both proxy APIs for B2B displays, not consumer TVs.
+  // Readbacks are opaque and may contain credentials. Never display or transmit them.
+  // Refuse to alter an existing/unknown proxy; never assume a matching proxy is ours.
+  function readProxyState(api, addr) {
+    if (!api || typeof api.getProxyserverInfo !== "function" ||
+        typeof api.setProxyserverInfo !== "function") return "unavailable";
+    try {
+      var value = api.getProxyserverInfo();
+      if (typeof value !== "string") return "unverified";
+      if (value === "") return "empty";
+      if (value === addr || value === "http://" + addr || value === "http://" + addr + "/") return "local";
+      return "other";
+    } catch (e) {
+      // Only classify a known platform refusal. Never expose the raw exception.
+      return e && (e.name === "NotSupportedError" || /signage apis? not supported/i.test(String(e.message || "")))
+        ? "unavailable" : "unverified";
     }
-    state.proxyApplied = false;
-    el.proxyInfo.textContent = "System-Proxy zurückgesetzt.";
+  }
+
+  function reportProxyResult(result) {
+    xhrJSON("POST", "/api/proxy-diag", { result: result }, function () {});
+  }
+
+  function proxyNotice(message, result) {
+    state.proxyNote = message;
+    toast(message);
     renderStatus();
-    if (cb) cb();
-  }
-
-  function reportProxyDiag(diag) {
-    xhrJSON("POST", "/api/proxy-diag", diag, function () {});
-  }
-
-  function readProxyInfoSafe(netApi) {
-    if (!netApi || typeof netApi.getProxyserverInfo !== "function") return null;
-    try { return netApi.getProxyserverInfo(); } catch (e) { return "ERR: " + (e.message || e); }
+    reportProxyResult(result);
   }
 
   function applySystemProxy() {
-    var netApi = window.webapis && window.webapis.network;
-    if (!netApi || typeof netApi.setProxyserverInfo !== "function") {
-      el.proxyInfo.textContent = "webapis.network.setProxyserverInfo auf diesem Gerät nicht verfügbar.";
-      toast("System-Proxy API nur auf echtem Samsung Tizen TV verfügbar.");
-      reportProxyDiag({ available: false, methodTried: "none", before: null, after: null, error: "API missing" });
-      return false;
+    var api = window.webapis && window.webapis.network;
+    var addr = state.httpProxy;
+    var match = /^127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(addr);
+    if (!match || +match[1] > 65535 || !state.daemonOnline || state.vpnState !== "connected") {
+      proxyNotice("Zuerst den lokalen App-Tunnel verbinden.", "tunnel-unavailable");
+      return;
     }
-    var before = readProxyInfoSafe(netApi);
-    var parts = state.httpProxy.split(":");
-    var host = parts[0] || "127.0.0.1";
-    var port = parts[1] || "8080";
-    // Laut Samsung-Doku erwartet url das "http://"-Schema
-    var urlWithScheme = host.indexOf("http://") === 0 ? host : ("http://" + host);
+    var before = readProxyState(api, addr);
+    if (before !== "empty") {
+      proxyNotice(before === "unavailable"
+        ? "Die B2B-Proxy-Einstellung ist auf diesem TV nicht verfügbar."
+        : before === "unverified" ? "Proxy-API nicht prüfbar. TV-Einstellungen bleiben unverändert."
+        : "Vorhandene oder unbekannte Proxy-Einstellung bleibt unverändert.", "not-changed");
+      return;
+    }
     try {
-      netApi.setProxyserverInfo("", "", urlWithScheme, port);
-      var after = readProxyInfoSafe(netApi);
-      state.proxyApplied = true;
-      el.proxyInfo.textContent = "Proxy gesetzt (" + urlWithScheme + ":" + port + "). Treffer-Zähler prüfen!";
-      toast("System-Proxy aktiviert (" + urlWithScheme + ":" + port + ").");
-      reportProxyDiag({ available: true, methodTried: urlWithScheme + ":" + port, before: before, after: after, error: "" });
-      renderStatus();
-      return true;
+      api.setProxyserverInfo("", "", "127.0.0.1", match[1]);
     } catch (e) {
-      el.proxyInfo.textContent = "API-Fehler: " + (e.message || e.code || e);
-      toast("System-Proxy konnte nicht gesetzt werden.");
-      reportProxyDiag({ available: true, methodTried: urlWithScheme + ":" + port, before: before, after: null, error: String(e.message || e.code || e) });
+      proxyNotice("Der TV hat die Proxy-Einstellung nicht bestätigt. Bitte TV-Einstellungen prüfen.", "not-confirmed");
+      return;
+    }
+    if (readProxyState(api, addr) !== "local") {
+      proxyNotice("Proxy nicht bestätigt. Bitte die Netzwerkeinstellungen am TV prüfen.", "not-confirmed");
+      return;
+    }
+    state.ownedProxyAddr = addr;
+    proxyNotice("Lokaler Proxy eingestellt. Ob eine andere App ihn nutzt, ist unbekannt.", "local-confirmed");
+  }
+
+  function clearSystemProxy() {
+    if (!state.ownedProxyAddr) return true;
+    var api = window.webapis && window.webapis.network;
+    var current = readProxyState(api, state.ownedProxyAddr);
+    if (current === "empty") {
+      state.ownedProxyAddr = "";
+      proxyNotice("Kein System-Proxy eingestellt.", "empty");
+      return true;
+    }
+    if (current !== "local") {
+      if (current === "other") state.ownedProxyAddr = "";
+      proxyNotice("Proxy nicht zurückgesetzt. Bitte die Netzwerkeinstellungen am TV prüfen.", "not-changed");
       return false;
     }
+    try {
+      api.setProxyserverInfo("", "", "", "");
+    } catch (e) {
+      proxyNotice("Zurücksetzen nicht bestätigt. Bitte TV-Einstellungen prüfen.", "not-confirmed");
+      return false;
+    }
+    if (readProxyState(api, state.ownedProxyAddr) !== "empty") {
+      proxyNotice("Zurücksetzen nicht bestätigt. Bitte TV-Einstellungen prüfen.", "not-confirmed");
+      return false;
+    }
+    state.ownedProxyAddr = "";
+    proxyNotice("Eigener System-Proxy zurückgesetzt.", "empty");
+    return true;
   }
 
   function toggleSystemProxy() {
-    if (!state.proxyApplied) applySystemProxy();
-    else clearSystemProxy(function () { toast("System-Proxy zurückgesetzt."); });
+    if (state.ownedProxyAddr) {
+      // A failed timed cleanup is retried only by an explicit button press.
+      if (clearSystemProxy() || !state.ownedProxyAddr) state.resetNeedsManual = false;
+    } else applySystemProxy();
   }
 
-  function refreshAll() {
+  function clearTraffic() {
+    lastSample = null;
+    state.relayBytes = null;
+    state.relayRate = null;
+    el.rx.textContent = el.tx.textContent = "—";
+  }
+
+  function invalidatePoll() {
+    pollGeneration++;
+    state.ipCheckId++;
+    clearTraffic();
+    el.ip.textContent = "—";
+  }
+
+  function refreshAll(periodic) {
+    if (document.hidden === true) return;
+    var force = periodic !== true;
+    if (force || lastProfilePoll === null || nowMs() - lastProfilePoll >= 10000) refreshProfiles();
+    if (statusBusy) return;
+    statusBusy = true;
+    var generation = pollGeneration;
     xhrJSON("GET", "/api/status", null, function (err, d) {
+      statusBusy = false;
+      if (document.hidden === true) return;
+      if (generation !== pollGeneration) { refreshAll(true); return; }
+      if (!err && (!d || typeof d.state !== "string")) err = new Error("Status nicht verfügbar");
       if (err) {
         state.daemonOnline = false;
+        state.vpnState = "unknown";
+        state.ipCheckId++;
+        clearTraffic();
+        el.handshake.textContent = el.ip.textContent = "—";
         el.detail.textContent = "Warte auf WireGuard-Dienst (127.0.0.1:8787)…";
         renderStatus();
         renderQR();
@@ -312,7 +457,12 @@
       }
 
       state.daemonOnline = true;
-      state.vpnState = d.state || "disconnected";
+      if (state.vpnState !== d.state || state.activeId !== (d.activeId || "")) {
+        state.ipCheckId++;
+        el.ip.textContent = "—";
+      }
+      var changedActive = state.activeId !== (d.activeId || "");
+      state.vpnState = d.state;
       state.activeId = d.activeId || "";
       state.httpProxy = d.httpProxy || "127.0.0.1:8080";
       state.socksProxy = d.socksProxy || "127.0.0.1:1080";
@@ -328,28 +478,42 @@
         ? d.lastError
         : (d.endpoint ? "Peer: " + d.endpoint + famLabel : "Kein aktiver WireGuard-Tunnel");
       el.handshake.textContent = formatHandshake(d.handshake);
-      el.rx.textContent = formatBytes(d.rxBytes);
-      el.tx.textContent = formatBytes(d.txBytes);
+      trafficSample(d);
+      if (changedActive && state.profiles.length) renderProfiles();
+      var n = count(d.profileCount);
+      if (n !== null && lastProfileCount !== null && n !== lastProfileCount) refreshProfiles();
+      lastProfileCount = n;
 
-      if (d.proxyStats && (d.proxyStats.httpHits || d.proxyStats.connectHits || d.proxyStats.socksHits || d.proxyStats.errors)) {
-        el.proxyInfo.textContent = "Proxy-Treffer: " + d.proxyStats.httpHits + " HTTP / " +
-          d.proxyStats.connectHits + " HTTPS / " + d.proxyStats.socksHits + " SOCKS" +
-          (d.proxyStats.errors ? (" · Fehler: " + d.proxyStats.errors) : "");
-      }
-
-      if (d.proxyResetPending) {
-        clearSystemProxy(function () {
-          xhrJSON("POST", "/api/proxy-reset-ack", {}, function () {});
-          toast("Auto-Trennung abgeschlossen: Tunnel & Proxy zurückgesetzt.");
-        });
+      // A timer from an older UI may still be pending. Do not clear a proxy
+      // unless this instance installed and positively verified it.
+      if (!d.proxyResetPending) state.resetNeedsManual = false;
+      if (d.proxyResetPending && !state.resetAckBusy && !state.resetNeedsManual) {
+        if (!state.ownedProxyAddr) state.proxyNote = "Alter Timer beendet. Bestehende TV-Proxy-Einstellungen bitte am TV prüfen.";
+        else if (!clearSystemProxy() && state.ownedProxyAddr) {
+          state.resetNeedsManual = true;
+          state.proxyNote = "Proxy-Rücksetzung offen. Mit „Proxy zurücksetzen“ erneut prüfen.";
+        }
+        if (!state.resetNeedsManual) {
+          state.resetAckBusy = true;
+          xhrJSON("POST", "/api/proxy-reset-ack", {}, function () { state.resetAckBusy = false; });
+        }
       }
 
       renderStatus();
       renderQR();
     });
+  }
 
+  function refreshProfiles() {
+    if (profileBusy || document.hidden === true) return;
+    profileBusy = true;
+    lastProfilePoll = nowMs();
+    var generation = pollGeneration;
     xhrJSON("GET", "/api/profiles", null, function (err, d) {
-      if (!err && d && d.profiles) {
+      profileBusy = false;
+      if (document.hidden === true) return;
+      if (generation !== pollGeneration) { refreshProfiles(); return; }
+      if (!err && d && Array.isArray(d.profiles)) {
         var changed = JSON.stringify(d.profiles) !== JSON.stringify(state.profiles);
         state.profiles = d.profiles;
         if (changed) renderProfiles();
@@ -406,7 +570,8 @@
     xhrJSON("POST", "/api/profiles/" + encodeURIComponent(id) + "/activate", {}, function (err) {
       if (err) toast("Fehler: " + err.message);
       else toast("Handshake gestartet für „" + name + "“…");
-      setTimeout(refreshAll, 700);
+      if (!err) invalidatePoll();
+      refreshAll();
     });
   }
 
@@ -414,7 +579,7 @@
     if (!state.daemonOnline) return;
     xhrJSON("DELETE", "/api/profiles/" + encodeURIComponent(id), null, function (err) {
       if (err) toast("Fehler: " + err.message);
-      else toast("Profil „" + name + "“ gelöscht.");
+      else { invalidatePoll(); toast("Profil „" + name + "“ gelöscht."); }
       refreshAll();
     });
   }
@@ -428,8 +593,8 @@
     if (state.vpnState === "connected" || state.vpnState === "connecting") {
       xhrJSON("POST", "/api/disconnect", {}, function (err) {
         if (err) { toast("Fehler: " + err.message); return; }
-        if (state.proxyApplied) clearSystemProxy();
-        toast("WireGuard-Tunnel getrennt.");
+        invalidatePoll();
+        if (!state.ownedProxyAddr || clearSystemProxy()) toast("WireGuard-Tunnel getrennt.");
         refreshAll();
       });
     } else if (state.profiles.length > 0) {
@@ -441,72 +606,36 @@
 
   function checkIp() {
     if (!state.daemonOnline) { toast("Hintergrunddienst läuft nicht."); return; }
-    toast("Prüfe öffentliche IP durch den WireGuard-Tunnel…");
+    if (state.vpnState !== "connected") { toast("Zuerst den App-Tunnel verbinden."); return; }
+    var checkId = ++state.ipCheckId;
+    toast("Prüfe öffentliche IP durch den App-Tunnel…");
     xhrJSON("GET", "/api/check-ip", null, function (err, d) {
+      if (checkId !== state.ipCheckId) return;
       if (err) {
         el.ip.textContent = "Fehler";
         toast("IP-Check fehlgeschlagen: " + err.message);
         return;
       }
       el.ip.textContent = d.ip || "—";
-      toast("Tunnel-Ausgangs-IP: " + d.ip);
+      toast("Ausgangs-IP dieses App-Tunnels: " + d.ip + " (kein Test anderer TV-Apps).");
     });
   }
 
-  function waitForHandshake(maxWaitMs, cb) {
-    var deadline = Date.now() + maxWaitMs;
-    function poll() {
-      xhrJSON("GET", "/api/status", null, function (err, d) {
-        if (!err && d && d.state === "connected") { cb(null); return; }
-        if (Date.now() >= deadline) { cb(new Error("WireGuard-Handshake Timeout")); return; }
-        setTimeout(poll, 700);
-      });
-    }
-    poll();
-  }
-
-  function updateNetflix() {
-    if (!state.daemonOnline) { toast("Hintergrunddienst läuft nicht."); return; }
-    if (!state.profiles.length) { toast("Bitte zuerst ein FRITZ!Box-Profil per QR-Code senden."); return; }
-    var target = state.profiles[0];
-    for (var i = 0; i < state.profiles.length; i++) {
-      if (state.profiles[i].id === state.activeId) { target = state.profiles[i]; break; }
-    }
-
-    toast("1/4 Verbinde mit „" + target.name + "“…");
-    xhrJSON("POST", "/api/profiles/" + encodeURIComponent(target.id) + "/activate", {}, function (err) {
-      if (err) { toast("Netflix-Check-in abgebrochen: " + err.message); return; }
-      waitForHandshake(15000, function (hsErr) {
-        if (hsErr) { toast("Netflix-Check-in abgebrochen: " + hsErr.message); return; }
-        toast("2/4 Prüfe Heimnetz-IP durch den Tunnel…");
-        xhrJSON("GET", "/api/check-ip", null, function (ipErr, ipData) {
-          if (ipErr) {
-            toast("Warnung: IP-Check fehlgeschlagen (" + ipErr.message + ")");
-          } else {
-            el.ip.textContent = ipData.ip || "—";
-            toast("3/4 Heim-IP aktiv (" + ipData.ip + "). Setze 90-s-Timer…");
-          }
-          if (!state.proxyApplied) applySystemProxy();
-          xhrJSON("POST", "/api/auto-disconnect", { seconds: 90 }, function () {
-            refreshAll();
-            if (window.tizen && window.tizen.application && typeof window.tizen.application.launch === "function") {
-              toast("4/4 Öffne Netflix (Tunnel trennt automatisch nach 90 s)…");
-              try {
-                window.tizen.application.launch(
-                  "org.tizen.netflix-app",
-                  function () { toast("Netflix gestartet. VPN trennt nach 90 s automatisch."); },
-                  function (lErr) { toast("Netflix konnte nicht gestartet werden: " + (lErr.message || lErr)); }
-                );
-              } catch (e) {
-                toast("Netflix-Start fehlgeschlagen: " + e.message);
-              }
-            } else {
-              toast("Tunnel & 90-s-Timer aktiv (Netflix-Start nur am TV verfügbar).");
-            }
-          });
-        });
-      });
-    });
+  // A WireGuard handshake, tunnel IP and even a configured HTTP proxy do not
+  // prove that Netflix will use this route. Never launch, change a profile, or
+  // start a disconnect timer from a button that cannot establish that fact.
+  function showExternalAppRoute() {
+    state.routeHelpOpen = true;
+    // Probe the getter only: no setter, network request, timer or launch.
+    var api = window.webapis && window.webapis.network;
+    var current = readProxyState(api, state.httpProxy);
+    if (current === "unavailable") state.proxyNote = "B2B-Proxy auf diesem TV nicht unterstützt.";
+    else if (current === "unverified") state.proxyNote = "B2B-Proxy nicht prüfbar.";
+    else if (current === "empty") state.proxyNote = "B2B-Proxy lesbar, kein Proxy gesetzt.";
+    else if (current === "local") state.proxyNote = "Lokaler Proxy eingetragen; Netflix-Nutzung nicht nachgewiesen.";
+    else state.proxyNote = "TV-Proxy nicht als lokaler Proxy bestätigt.";
+    renderStatus();
+    toast("Die App startet oder aktualisiert Netflix nicht. Dein App-Tunnel bleibt unverändert.");
   }
 
   // =====================================================================
@@ -599,7 +728,9 @@
     else if (code === 39) { ev.preventDefault(); moveFocusSpatial("right"); }
     else if (code === 40) { ev.preventDefault(); moveFocusSpatial("down"); }
     else if (code === 13) {
-      if (currentFocused) currentFocused.click();
+      // OK activates a native button by default as well; dispatch exactly one click.
+      ev.preventDefault();
+      if (!ev.repeat && currentFocused) currentFocused.click();
     } else if (code === 10009) {
       if (window.tizen && window.tizen.application) {
         window.tizen.application.getCurrentApplication().exit();
@@ -610,19 +741,39 @@
   el.btnUpdate.addEventListener("click", handleUpdateButton);
   el.btnToggle.addEventListener("click", toggleConnection);
   el.btnCheckIp.addEventListener("click", checkIp);
-  el.btnNetflix.addEventListener("click", updateNetflix);
+  el.btnNetflix.addEventListener("click", showExternalAppRoute);
   el.btnProxy.addEventListener("click", toggleSystemProxy);
   el.btnRefresh.addEventListener("click", function () {
     toast("Aktualisiere…");
     refreshAll();
   });
 
+  // Some devices expose a 720p CSS viewport. Fit the existing 1080p canvas
+  // as a unit so the gateway hint and status remain visible by remote control.
+  function fitViewport() {
+    if (!document.querySelector || !window.innerWidth || !window.innerHeight) return;
+    var app = document.querySelector(".app");
+    if (!app) return;
+    var scale = Math.min(1, window.innerWidth / 1920, window.innerHeight / 1080);
+    app.style.transformOrigin = "top left";
+    app.style.transform = "scale(" + scale + ")";
+  }
+  // Same labels when signed UI code runs inside older packaged HTML.
+  if (el.rx.previousElementSibling) el.rx.previousElementSibling.textContent = "WG-Transport · Empfang";
+  if (el.tx.previousElementSibling) el.tx.previousElementSibling.textContent = "WG-Transport · Versand";
+  fitViewport();
+  if (window.addEventListener) window.addEventListener("resize", fitViewport);
   renderStatus();
   renderQR();
   setFocus(el.btnToggle);
   refreshAll();
-  setInterval(refreshAll, 3000);
+  setInterval(function () { refreshAll(true); }, 1000);
+  document.addEventListener("visibilitychange", function () {
+    invalidatePoll();
+    if (document.hidden !== true) { renderStatus(); refreshAll(); }
+  });
 
+  window.__wgTvRoutingUiReady = true;
   if (window.wgTvBoot && typeof window.wgTvBoot.ready === "function") {
     window.wgTvBoot.ready();
   }

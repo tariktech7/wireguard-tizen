@@ -16,10 +16,25 @@ function createStats() {
     connectHits: 0,
     socksHits: 0,
     errors: 0,
+    // Bytes crossing the local proxy stream boundary, since service start.
     bytesRelayed: 0,
+    bytesUp: 0,
+    bytesDown: 0,
     lastTarget: "",
     lastError: ""
   };
+}
+
+// Incoming proxy handshakes and locally generated error replies are excluded.
+// HTTP is observed at the origin-facing boundary after request header rewriting.
+function countUp(stats, n) {
+  stats.bytesUp += n;
+  stats.bytesRelayed += n;
+}
+
+function countDown(stats, n) {
+  stats.bytesDown += n;
+  stats.bytesRelayed += n;
 }
 
 function splitHostPort(authority, defaultPort) {
@@ -78,10 +93,11 @@ function createHTTPProxy(netstack, stats) {
       rawReq += "Connection: close\r\n\r\n";
 
       upstream.write(rawReq);
+      countUp(stats, Buffer.byteLength(rawReq, "utf8"));
       var rawRes = res.socket || res.connection;
       if (rawRes) {
-        req.on("data", function (ch) { stats.bytesRelayed += ch.length; });
-        upstream.on("data", function (ch) { stats.bytesRelayed += ch.length; });
+        req.on("data", function (ch) { countUp(stats, ch.length); });
+        upstream.on("data", function (ch) { countDown(stats, ch.length); });
         req.pipe(upstream);
         upstream.pipe(rawRes);
         upstream.on("end", function () {
@@ -123,11 +139,11 @@ function createHTTPProxy(netstack, stats) {
         return;
       }
       if (head && head.length > 0) {
-        stats.bytesRelayed += head.length;
         upstream.write(head);
+        countUp(stats, head.length);
       }
-      clientSocket.on("data", function (ch) { stats.bytesRelayed += ch.length; });
-      upstream.on("data", function (ch) { stats.bytesRelayed += ch.length; });
+      clientSocket.on("data", function (ch) { countUp(stats, ch.length); });
+      upstream.on("data", function (ch) { countDown(stats, ch.length); });
       clientSocket.pipe(upstream);
       upstream.pipe(clientSocket);
 
@@ -208,11 +224,11 @@ function createSOCKS5Proxy(netstack, stats) {
           upstream = up;
           client.write(c.bufFrom([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
           if (leftover.length > 0) {
-            stats.bytesRelayed += leftover.length;
             upstream.write(leftover);
+            countUp(stats, leftover.length);
           }
-          client.on("data", function (ch) { stats.bytesRelayed += ch.length; });
-          upstream.on("data", function (ch) { stats.bytesRelayed += ch.length; });
+          client.on("data", function (ch) { countUp(stats, ch.length); });
+          upstream.on("data", function (ch) { countDown(stats, ch.length); });
           client.pipe(upstream);
           upstream.pipe(client);
           upstream.on("error", function () { try { client.destroy(); } catch (e) {} });
